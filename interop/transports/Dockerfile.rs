@@ -6,7 +6,10 @@ WORKDIR /src
 COPY netsu-rs/Cargo.toml netsu-rs/Cargo.lock ./
 COPY netsu-rs/src ./src
 COPY netsu-rs/examples ./examples
-RUN cargo build --locked --release --features quic,webrtc --bin netsu
+# --no-default-features is required: the default set pulls in `input-demo`,
+# whose `monio` dependency links against libX11 via pkg-config, neither of
+# which exists in the alpine build image.
+RUN cargo build --locked --release --no-default-features --features quic,webrtc --bin netsu
 
 FROM alpine:3.20
 RUN apk add --no-cache bash iproute2 iptables jq procps

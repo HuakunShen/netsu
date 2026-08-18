@@ -19,7 +19,10 @@ COPY netsu-rs/src ./src
 COPY netsu-rs/examples ./examples
 # The interop matrix exercises the WebSocket transport (`--ws`), which is now an
 # opt-in feature, so build it in. (iroh is not in the interop matrix.)
-RUN cargo build --release --features ws --bin netsu
+# --no-default-features is required: the default set pulls in `input-demo`,
+# whose `monio` dependency links against libX11 via pkg-config, neither of
+# which exists in the alpine build image.
+RUN cargo build --release --no-default-features --features ws --bin netsu
 
 FROM alpine:3.20
 COPY --from=build /src/target/release/netsu /usr/local/bin/netsu
