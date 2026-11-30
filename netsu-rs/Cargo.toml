@@ -44,7 +44,7 @@ path = "src/main.rs"
 [features]
 # The default build includes every optional transport and UI. Use
 # --no-default-features for the smallest iperf3-compatible TCP+UDP tool.
-default = ["ws", "quic", "webrtc", "iroh", "tui", "input-demo"]
+default = ["ws", "quic", "webrtc", "iroh", "tui"]
 all = ["ws", "quic", "webrtc", "iroh", "tui", "input-demo", "web"]
 ws = ["dep:tokio-tungstenite", "dep:futures-util"]
 quic = [

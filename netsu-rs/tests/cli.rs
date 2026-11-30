@@ -464,3 +464,24 @@ async fn web_reports_a_port_in_use() {
     assert!(stderr.starts_with("netsu web: "), "stderr: {stderr}");
     drop(occupied);
 }
+
+#[test]
+fn desktop_reports_a_missing_app() {
+    // With an empty PATH and no sibling binary, `netsu desktop` must fail with the
+    // install hint instead of panicking or hanging.
+    let out = std::process::Command::new(bin())
+        .arg("desktop")
+        .env("PATH", "")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.starts_with("netsu desktop: cannot start"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("brew install --cask netsu-desktop"),
+        "{stderr}"
+    );
+}

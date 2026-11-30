@@ -54,6 +54,44 @@ enum Cmd {
     /// Serve the token-protected web remote control.
     #[cfg(feature = "web")]
     Web(WebArgs),
+    /// Open the graphical app (`netsu-desktop`), passing any arguments through.
+    Desktop(DesktopArgs),
+}
+
+#[derive(Parser)]
+struct DesktopArgs {
+    /// Arguments passed through to `netsu-desktop`.
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    args: Vec<String>,
+}
+
+/// The desktop app is a separate binary so the CLI never links a GUI stack. It is
+/// looked up next to this executable first (the layout the installers create), then
+/// on `PATH`.
+fn run_desktop(a: DesktopArgs) -> i32 {
+    let name = if cfg!(windows) {
+        "netsu-desktop.exe"
+    } else {
+        "netsu-desktop"
+    };
+    let sibling = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join(name)))
+        .filter(|path| path.is_file());
+    let program = sibling.unwrap_or_else(|| std::path::PathBuf::from(name));
+    match std::process::Command::new(&program).args(&a.args).status() {
+        Ok(status) => status.code().unwrap_or(1),
+        Err(error) => {
+            eprintln!(
+                "netsu desktop: cannot start {}: {error}\n\
+                 install the desktop app: brew install --cask netsu-desktop (macOS), \
+                 winget install HuakunShen.netsu-desktop (Windows), \
+                 or download it from the GitHub release",
+                program.display()
+            );
+            1
+        }
+    }
 }
 
 #[cfg(feature = "web")]
@@ -206,6 +244,7 @@ async fn main() {
     let code = match cli.cmd {
         Cmd::Server(a) => run_server(a).await,
         Cmd::Client(a) => run_client_cmd(a).await,
+        Cmd::Desktop(a) => run_desktop(a),
         #[cfg(feature = "iroh")]
         Cmd::Mux(a) => mux_cli::run(a).await,
         #[cfg(feature = "tui")]
