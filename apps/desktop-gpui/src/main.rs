@@ -7,7 +7,6 @@
 //! closure returns the content view itself, never a `Root`.
 
 mod app_state;
-mod assets;
 mod bridge;
 mod form;
 mod present;

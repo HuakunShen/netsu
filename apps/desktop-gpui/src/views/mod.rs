@@ -4,6 +4,7 @@ pub mod chart;
 pub mod gauge;
 pub mod history;
 pub mod host_panel;
+pub mod logo;
 pub mod run_panel;
 
 use gpui_kit::component::input::InputState;

@@ -3,18 +3,17 @@
 //! its own entity handles and re-renders on `StoreEvent::Changed`; this view lays them out.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Selectable as _, TitleBar};
 use gpui_kit::*;
 
-use crate::assets;
 use crate::settings::{self, Settings, ThemeSetting};
 use crate::store::{SessionStore, StoreEvent};
 use crate::views::history::HistoryView;
 use crate::views::host_panel::HostPanel;
+use crate::views::logo::logo;
 use crate::views::run_panel::RunPanel;
 use crate::{ZoomIn, ZoomOut, ZoomReset};
 
@@ -30,7 +29,6 @@ pub struct AppState {
     host: Entity<HostPanel>,
     history: Entity<HistoryView>,
     zoom: usize,
-    logo: Arc<Image>,
     theme: ThemeSetting,
     /// Where the settings are saved; `None` when the platform has no config directory,
     /// in which case the choice lasts only for this run.
@@ -68,7 +66,6 @@ impl AppState {
             host,
             history,
             zoom: DEFAULT_ZOOM,
-            logo: assets::logo(),
             theme: saved.theme,
             settings_path,
             focus,
@@ -137,7 +134,7 @@ impl Render for AppState {
                     h_flex()
                         .gap_2()
                         .items_center()
-                        .child(img(self.logo.clone()).size(px(20.0)).flex_none())
+                        .child(logo(px(22.0), cx))
                         .child(div().font_weight(FontWeight::SEMIBOLD).child("netsu"))
                         .child(
                             div()

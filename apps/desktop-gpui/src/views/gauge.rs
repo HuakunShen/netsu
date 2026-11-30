@@ -33,11 +33,17 @@ pub fn speedometer(id: &'static str, value_mbps: f64, max_mbps: f64, cx: &App) -
                 bounds.origin.x + bounds.size.width / 2.0,
                 bounds.origin.y + bounds.size.height / 2.0,
             );
-            if let Some(path) = arc_path(center, radius_px, START_DEG, SWEEP_DEG) {
+            if let Some(path) = arc_path(center, radius_px, START_DEG, SWEEP_DEG, px(STROKE_PX)) {
                 window.paint_path(path, track);
             }
             if fraction > 0.0 {
-                if let Some(path) = arc_path(center, radius_px, START_DEG, SWEEP_DEG * fraction) {
+                if let Some(path) = arc_path(
+                    center,
+                    radius_px,
+                    START_DEG,
+                    SWEEP_DEG * fraction,
+                    px(STROKE_PX),
+                ) {
                     window.paint_path(path, fill);
                 }
             }
@@ -78,25 +84,26 @@ pub fn speedometer(id: &'static str, value_mbps: f64, max_mbps: f64, cx: &App) -
 
 /// A stroked arc of `sweep_deg` starting at `start_deg`, centred on `center`. Zero
 /// sweep has no geometry, so it returns `None`.
-fn arc_path(
+pub(crate) fn arc_path(
     center: Point<Pixels>,
     radius: Pixels,
     start_deg: f32,
     sweep_deg: f32,
+    width: Pixels,
 ) -> Option<Path<Pixels>> {
     if sweep_deg <= 0.0 || radius <= px(0.0) {
         return None;
     }
     let start = point_on(center, radius, start_deg);
     let end = point_on(center, radius, start_deg + sweep_deg);
-    let mut builder = PathBuilder::stroke(px(STROKE_PX));
+    let mut builder = PathBuilder::stroke(width);
     builder.move_to(start);
     // `sweep: true` is the positive-angle direction, clockwise on screen.
     builder.arc_to(point(radius, radius), px(0.0), sweep_deg > 180.0, true, end);
     builder.build().ok()
 }
 
-fn point_on(center: Point<Pixels>, radius: Pixels, degrees: f32) -> Point<Pixels> {
+pub(crate) fn point_on(center: Point<Pixels>, radius: Pixels, degrees: f32) -> Point<Pixels> {
     let radians = degrees.to_radians();
     point(
         center.x + radius * radians.cos(),
