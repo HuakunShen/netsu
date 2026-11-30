@@ -11,6 +11,7 @@ mod bridge;
 mod form;
 mod present;
 mod settings;
+mod ssh_config;
 mod store;
 mod views;
 

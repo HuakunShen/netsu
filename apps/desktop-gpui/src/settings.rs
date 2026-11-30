@@ -3,6 +3,11 @@
 
 use std::path::{Path, PathBuf};
 
+/// How many recently used test targets are remembered.
+pub const RECENT_HOSTS_LIMIT: usize = 8;
+/// Longest target accepted into the recent list; longer strings are not host names.
+const RECENT_HOST_MAX_BYTES: usize = 255;
+
 /// Which appearance to show. `System` follows the operating system and tracks changes
 /// while the app runs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -32,9 +37,30 @@ impl ThemeSetting {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
     pub theme: ThemeSetting,
+    /// Test targets the user typed or picked, newest first, without duplicates.
+    pub recent_hosts: Vec<String>,
+}
+
+impl Settings {
+    /// Moves `host` to the front of the recent list, dropping any older copy and any
+    /// entry beyond the limit. Blank and implausibly long values are ignored.
+    pub fn remember_host(&mut self, host: &str) {
+        remember_recent(&mut self.recent_hosts, host);
+    }
+}
+
+/// The rules behind `Settings::remember_host`, on a bare list.
+pub fn remember_recent(hosts: &mut Vec<String>, host: &str) {
+    let host = host.trim();
+    if host.is_empty() || host.len() > RECENT_HOST_MAX_BYTES {
+        return;
+    }
+    hosts.retain(|known| known != host);
+    hosts.insert(0, host.to_string());
+    hosts.truncate(RECENT_HOSTS_LIMIT);
 }
 
 /// The settings file for `os` (as `std::env::consts::OS` names it), with environment
@@ -56,13 +82,29 @@ pub fn current_settings_path() -> Option<PathBuf> {
     settings_path(std::env::consts::OS, |key| std::env::var(key).ok())
 }
 
-/// Parses the settings text. Unknown values and invalid JSON give the defaults.
+/// Parses the settings text. Unknown or malformed fields give their defaults.
 pub fn parse(text: &str) -> Settings {
-    let theme = serde_json::from_str::<serde_json::Value>(text)
-        .ok()
-        .and_then(|value| value.get("theme")?.as_str().and_then(ThemeSetting::parse))
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+        return Settings::default();
+    };
+    let theme = value
+        .get("theme")
+        .and_then(|theme| theme.as_str())
+        .and_then(ThemeSetting::parse)
         .unwrap_or_default();
-    Settings { theme }
+    let mut settings = Settings {
+        theme,
+        recent_hosts: Vec::new(),
+    };
+    if let Some(hosts) = value.get("recent_hosts").and_then(|hosts| hosts.as_array()) {
+        // Insert oldest first so the newest entry ends up at the front, applying the
+        // same rules as `remember_host`.
+        let stored: Vec<&str> = hosts.iter().filter_map(|host| host.as_str()).collect();
+        for host in stored.iter().rev() {
+            settings.remember_host(host);
+        }
+    }
+    settings
 }
 
 pub fn load(path: &Path) -> Settings {
@@ -72,14 +114,26 @@ pub fn load(path: &Path) -> Settings {
 }
 
 /// Writes the file through a temporary sibling, so a crash never leaves it half written.
-pub fn save(path: &Path, settings: Settings) -> std::io::Result<()> {
+pub fn save(path: &Path, settings: &Settings) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let text = serde_json::json!({ "theme": settings.theme.as_str() }).to_string();
+    let text = serde_json::json!({
+        "theme": settings.theme.as_str(),
+        "recent_hosts": settings.recent_hosts,
+    })
+    .to_string();
     let temporary = path.with_extension("json.tmp");
     std::fs::write(&temporary, text)?;
     std::fs::rename(&temporary, path)
+}
+
+/// Loads the file, applies `change`, and saves it. Each writer changes only its own
+/// fields, so the theme and the recent hosts can be saved independently.
+pub fn update(path: &Path, change: impl FnOnce(&mut Settings)) -> std::io::Result<()> {
+    let mut settings = load(path);
+    change(&mut settings);
+    save(path, &settings)
 }
 
 #[cfg(test)]
@@ -117,6 +171,37 @@ mod tests {
     }
 
     #[test]
+    fn remember_host_puts_the_newest_first_and_dedupes() {
+        let mut settings = Settings::default();
+        settings.remember_host("alpha");
+        settings.remember_host("beta");
+        settings.remember_host(" alpha ");
+        assert_eq!(settings.recent_hosts, vec!["alpha", "beta"]);
+    }
+
+    #[test]
+    fn remember_host_keeps_only_the_limit_and_ignores_blank_input() {
+        let mut settings = Settings::default();
+        for index in 0..(RECENT_HOSTS_LIMIT + 3) {
+            settings.remember_host(&format!("host-{index}"));
+        }
+        settings.remember_host("   ");
+        settings.remember_host(&"x".repeat(RECENT_HOST_MAX_BYTES + 1));
+        assert_eq!(settings.recent_hosts.len(), RECENT_HOSTS_LIMIT);
+        assert_eq!(
+            settings.recent_hosts[0],
+            format!("host-{}", RECENT_HOSTS_LIMIT + 2)
+        );
+    }
+
+    #[test]
+    fn parse_reads_recent_hosts_and_applies_the_rules() {
+        let settings = parse(r#"{"recent_hosts":["a"," b ","a","",3]}"#);
+        assert_eq!(settings.recent_hosts, vec!["a", "b"]);
+        assert!(parse(r#"{"recent_hosts":"nope"}"#).recent_hosts.is_empty());
+    }
+
+    #[test]
     fn settings_path_follows_each_platform_convention() {
         assert_eq!(
             settings_path("macos", env(&[("HOME", "/Users/me")])),
@@ -150,15 +235,29 @@ mod tests {
     }
 
     #[test]
-    fn save_then_load_returns_the_same_settings() {
+    fn save_then_load_keeps_theme_and_hosts() {
         let dir = std::env::temp_dir().join(format!("netsu-settings-{}", std::process::id()));
         let path = dir.join("desktop.json");
-        let settings = Settings {
+        let mut settings = Settings {
             theme: ThemeSetting::Light,
+            recent_hosts: vec![],
         };
-        save(&path, settings).expect("save");
+        settings.remember_host("box.local");
+        save(&path, &settings).expect("save");
         assert_eq!(load(&path), settings);
         assert_eq!(load(&dir.join("missing.json")), Settings::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn update_changes_only_the_named_field() {
+        let dir = std::env::temp_dir().join(format!("netsu-update-{}", std::process::id()));
+        let path = dir.join("desktop.json");
+        update(&path, |s| s.theme = ThemeSetting::Dark).expect("theme");
+        update(&path, |s| s.remember_host("edge-1")).expect("host");
+        let loaded = load(&path);
+        assert_eq!(loaded.theme, ThemeSetting::Dark);
+        assert_eq!(loaded.recent_hosts, vec!["edge-1"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

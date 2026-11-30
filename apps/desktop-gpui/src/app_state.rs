@@ -15,7 +15,7 @@ use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _, 
 use gpui_kit::*;
 use netsu::control::{HostPhase, Snapshot};
 
-use crate::settings::{self, Settings, ThemeSetting};
+use crate::settings::{self, ThemeSetting};
 use crate::store::{SessionStore, StoreEvent};
 use crate::views::history::HistoryView;
 use crate::views::host_panel::HostPanel;
@@ -119,7 +119,7 @@ impl AppState {
         apply_theme(theme, window, cx);
         if let Some(path) = &self.settings_path {
             // A failed save keeps the choice for this run; the next start falls back.
-            if let Err(error) = settings::save(path, Settings { theme }) {
+            if let Err(error) = settings::update(path, |s| s.theme = theme) {
                 eprintln!("netsu-gpui: could not save settings: {error}");
             }
         }

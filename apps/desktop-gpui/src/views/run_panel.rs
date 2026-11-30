@@ -11,10 +11,14 @@ use gpui_kit::*;
 use netsu::control::{RunOutcome, TransportKind};
 use netsu::format::format_bytes;
 
+use std::path::PathBuf;
+
 use crate::form::RunForm;
 use crate::present::{
     current_mbps, gauge_max_mbps, history_row, run_headline, run_progress_percent, summary_rows,
 };
+use crate::settings::{self, remember_recent};
+use crate::ssh_config::{self, SshHost};
 use crate::store::{SessionStore, StoreEvent};
 use crate::views::chart::throughput_chart;
 use crate::views::gauge::speedometer;
@@ -33,6 +37,11 @@ pub struct RunPanel {
     bandwidth: Entity<InputState>,
     len: Entity<InputState>,
     signal_url: Entity<InputState>,
+    /// Concrete hosts from ~/.ssh/config, read once when the page opens.
+    ssh_hosts: Vec<SshHost>,
+    /// Targets the user ran recently, newest first; shared with the settings file.
+    recent_hosts: Vec<String>,
+    settings_path: Option<PathBuf>,
     _subscription: Subscription,
 }
 
@@ -40,6 +49,12 @@ impl RunPanel {
     pub fn new(store: Entity<SessionStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let defaults = RunForm::default();
         let subscription = cx.subscribe(&store, |_, _, _: &StoreEvent, cx| cx.notify());
+        let settings_path = settings::current_settings_path();
+        let recent_hosts = settings_path
+            .as_deref()
+            .map(settings::load)
+            .unwrap_or_default()
+            .recent_hosts;
         Self {
             store,
             transport: defaults.transport,
@@ -51,6 +66,9 @@ impl RunPanel {
             bandwidth: new_input("for example 5M", &defaults.bandwidth, window, cx),
             len: new_input("for example 128K", &defaults.len, window, cx),
             signal_url: new_input("default", &defaults.signal_url, window, cx),
+            ssh_hosts: ssh_config::load_default(),
+            recent_hosts,
+            settings_path,
             _subscription: subscription,
         }
     }
@@ -69,11 +87,79 @@ impl RunPanel {
         }
     }
 
+    /// Remembers a target in memory and in the settings file.
+    fn remember_target(&mut self, target: &str) {
+        remember_recent(&mut self.recent_hosts, target);
+        if let Some(path) = &self.settings_path {
+            if let Err(error) = settings::update(path, |s| s.remember_host(target)) {
+                eprintln!("netsu-gpui: could not save recent hosts: {error}");
+            }
+        }
+    }
+
+    /// Puts a picked host into the target field.
+    fn choose_target(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.target
+            .update(cx, |state, cx| state.set_value(value, window, cx));
+    }
+
+    /// A labelled row of clickable host chips.
+    fn chip_row(
+        &self,
+        label: &'static str,
+        prefix: &'static str,
+        values: Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let chips: Vec<AnyElement> = values
+            .into_iter()
+            .enumerate()
+            .map(|(index, value)| {
+                let picked = value.clone();
+                Button::new(SharedString::from(format!("{prefix}-{index}")))
+                    .label(value)
+                    .ghost()
+                    .xsmall()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.choose_target(picked.clone(), window, cx)
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        v_flex()
+            .gap_1()
+            .child(muted(label, cx))
+            .child(h_flex().flex_wrap().gap_1().children(chips))
+            .into_any_element()
+    }
+
+    /// The picker under the Host field: SSH config aliases, then recent targets.
+    fn target_suggestions(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut rows = Vec::new();
+        let aliases: Vec<String> = self
+            .ssh_hosts
+            .iter()
+            .take(12)
+            .map(|host| host.alias.clone())
+            .collect();
+        if !aliases.is_empty() {
+            rows.push(self.chip_row("From ~/.ssh/config", "ssh", aliases, cx));
+        }
+        let recent: Vec<String> = self.recent_hosts.iter().take(6).cloned().collect();
+        if !recent.is_empty() {
+            rows.push(self.chip_row("Recent", "recent", recent, cx));
+        }
+        rows
+    }
+
     fn start(&mut self, cx: &mut Context<Self>) {
         let outcome = self.form(cx).to_spec();
         let store = self.store.clone();
         match outcome {
-            Ok(spec) => store.update(cx, |store, cx| store.start_run(spec, cx)),
+            Ok(spec) => {
+                self.remember_target(&spec.target);
+                store.update(cx, |store, cx| store.start_run(spec, cx))
+            }
             Err(message) => store.update(cx, |store, cx| store.set_error(message, cx)),
         }
     }
@@ -107,7 +193,14 @@ impl Render for RunPanel {
         let mut config = v_flex()
             .gap_4()
             .child(field("Transport", transport, cx))
-            .child(field(form.target_label(), Input::new(&self.target), cx));
+            .child(field(
+                form.target_label(),
+                v_flex()
+                    .gap_3()
+                    .child(Input::new(&self.target))
+                    .children(self.target_suggestions(cx)),
+                cx,
+            ));
         if form.shows_port() {
             config = config.child(field("Port", Input::new(&self.port), cx));
         }
