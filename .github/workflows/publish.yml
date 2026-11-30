@@ -133,6 +133,7 @@ jobs:
           target: ${{ matrix.target }}
           manifest-path: netsu-rs/Cargo.toml
           locked: true
+          features: web
           leading-dir: true
           tar: unix
           zip: windows

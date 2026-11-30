@@ -21,7 +21,7 @@ share the wire-protocol spec in [`../PROTOCOL.md`](../PROTOCOL.md).
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/HuakunShen/netsu/main/install.sh | sh
-cargo install netsu --locked                                   # default: every optional feature
+cargo install netsu --locked                                   # default features; add --features web for netsu web
 cargo binstall netsu                                           # prebuilt default-feature binary
 brew install HuakunShen/tap/netsu                              # after formula is published to tap
 cargo install netsu --no-default-features                      # lean TCP/UDP core (~1 MB binary)
