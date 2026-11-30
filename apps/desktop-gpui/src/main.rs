@@ -7,9 +7,11 @@
 //! closure returns the content view itself, never a `Root`.
 
 mod app_state;
+mod assets;
 mod bridge;
 mod form;
 mod present;
+mod settings;
 mod store;
 mod views;
 
@@ -38,59 +40,61 @@ fn main() {
     let controller = Controller::new(runtime.handle());
     let quit_controller = controller.clone();
 
-    application().with_assets(assets::Assets).run(move |cx| {
-        init(cx);
-        // Stop any hosted server and cancel any run however the app exits (Cmd+Q, the
-        // window's close button): the port must be free once the process is gone.
-        cx.on_app_quit(move |_| {
-            quit_controller.shutdown();
-            async {}
-        })
-        .detach();
-        // Closing the one window quits, so the process never lingers hosting a server
-        // behind a window that is gone.
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
-        cx.on_action(|_: &Quit, cx| cx.quit());
-        // `secondary` is Cmd on macOS and Ctrl on Windows and Linux.
-        cx.bind_keys([
-            KeyBinding::new("secondary-q", Quit, None),
-            KeyBinding::new("secondary-=", ZoomIn, None),
-            KeyBinding::new("secondary-shift-=", ZoomIn, None),
-            KeyBinding::new("secondary--", ZoomOut, None),
-            KeyBinding::new("secondary-0", ZoomReset, None),
-        ]);
-        cx.set_menus([Menu::new("netsu").items([MenuItem::action("Quit netsu", Quit)])]);
+    application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(move |cx| {
+            init(cx);
+            // Stop any hosted server and cancel any run however the app exits (Cmd+Q, the
+            // window's close button): the port must be free once the process is gone.
+            cx.on_app_quit(move |_| {
+                quit_controller.shutdown();
+                async {}
+            })
+            .detach();
+            // Closing the one window quits, so the process never lingers hosting a server
+            // behind a window that is gone.
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+            cx.on_action(|_: &Quit, cx| cx.quit());
+            // `secondary` is Cmd on macOS and Ctrl on Windows and Linux.
+            cx.bind_keys([
+                KeyBinding::new("secondary-q", Quit, None),
+                KeyBinding::new("secondary-=", ZoomIn, None),
+                KeyBinding::new("secondary-shift-=", ZoomIn, None),
+                KeyBinding::new("secondary--", ZoomOut, None),
+                KeyBinding::new("secondary-0", ZoomReset, None),
+            ]);
+            cx.set_menus([Menu::new("netsu").items([MenuItem::action("Quit netsu", Quit)])]);
 
-        // The system title bar is hidden and the app draws its own (TitleBar), which
-        // also owns dragging and double-click. Linux needs client-side decorations for
-        // the same effect.
-        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
-        let mut options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(1100.), px(760.)),
-                cx,
-            ))),
-            titlebar: Some(TitlebarOptions {
-                title: Some("netsu".into()),
-                ..TitleBar::title_bar_options()
-            }),
-            window_min_size: Some(size(px(820.), px(560.))),
-            ..TitleBar::window_options()
-        };
-        #[cfg(target_os = "linux")]
-        {
-            options.window_decorations = Some(WindowDecorations::Client);
-        }
-        open_window(options, cx, |window, cx| {
-            let store = cx.new(|cx| SessionStore::new(controller.clone(), runtime, cx));
-            cx.new(|cx| AppState::new(store, window, cx))
-        })
-        .expect("failed to open the window");
-    });
+            // The system title bar is hidden and the app draws its own (TitleBar), which
+            // also owns dragging and double-click. Linux needs client-side decorations for
+            // the same effect.
+            #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+            let mut options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(1100.), px(760.)),
+                    cx,
+                ))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("netsu".into()),
+                    ..TitleBar::title_bar_options()
+                }),
+                window_min_size: Some(size(px(820.), px(560.))),
+                ..TitleBar::window_options()
+            };
+            #[cfg(target_os = "linux")]
+            {
+                options.window_decorations = Some(WindowDecorations::Client);
+            }
+            open_window(options, cx, |window, cx| {
+                let store = cx.new(|cx| SessionStore::new(controller.clone(), runtime, cx));
+                cx.new(|cx| AppState::new(store, window, cx))
+            })
+            .expect("failed to open the window");
+        });
 }
