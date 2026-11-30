@@ -1,14 +1,13 @@
-//! The History table: one row per finished, failed or cancelled run, newest first.
+//! The History page: one row per finished, failed or cancelled run, newest first.
 
-use gpui_kit::component::group_box::GroupBox;
 use gpui_kit::component::table::{Table, TableBody, TableCell, TableHead, TableHeader, TableRow};
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::{v_flex, ActiveTheme as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::present::history_row;
 use crate::store::{SessionStore, StoreEvent};
-use crate::views::muted;
+use crate::views::{card, empty_state};
 
 pub struct HistoryView {
     store: Entity<SessionStore>,
@@ -37,7 +36,12 @@ impl Render for HistoryView {
             .collect();
         let danger = cx.theme().colors.danger;
         let body: AnyElement = if rows.is_empty() {
-            muted("No tests yet.", cx).into_any_element()
+            empty_state(
+                "No tests yet",
+                "Finished, failed and cancelled tests are listed here.",
+                cx,
+            )
+            .into_any_element()
         } else {
             let head = TableHeader::new().child(
                 TableRow::new()
@@ -45,7 +49,7 @@ impl Render for HistoryView {
                     .child(TableHead::new().child("Transport"))
                     .child(TableHead::new().child("Target"))
                     .child(TableHead::new().child("Direction"))
-                    .child(TableHead::new().child("Rate"))
+                    .child(TableHead::new().text_right().child("Rate"))
                     .child(TableHead::new().child("Outcome")),
             );
             let body = rows.into_iter().fold(TableBody::new(), |body, row| {
@@ -59,12 +63,12 @@ impl Render for HistoryView {
                         .child(TableCell::new().child(row.transport))
                         .child(TableCell::new().child(row.target))
                         .child(TableCell::new().child(row.direction))
-                        .child(TableCell::new().child(row.rate))
+                        .child(TableCell::new().text_right().child(row.rate))
                         .child(TableCell::new().child(outcome)),
                 )
             });
             Table::new().child(head).child(body).into_any_element()
         };
-        GroupBox::new().id("history").title("History").child(body)
+        v_flex().child(card("All tests", body, cx))
     }
 }

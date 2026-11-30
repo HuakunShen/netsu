@@ -1,13 +1,19 @@
-//! The root view: the custom title bar (logo, name, theme choice), the zoom controls, the
-//! session store's error line, and the three areas (Run, Host, History). Each child holds
-//! its own entity handles and re-renders on `StoreEvent::Changed`; this view lays them out.
+//! The root view: the custom title bar, a sidebar for the four pages (Run, Host, History,
+//! Settings), the page body, and a status bar that shows what the app is doing. Each page
+//! holds its own entity handles and re-renders on `StoreEvent::Changed`.
 
 use std::path::PathBuf;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarMenu, SidebarMenuItem};
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::status_bar::StatusBar;
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::theme::{Theme, ThemeMode};
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Selectable as _, TitleBar};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _, TitleBar};
 use gpui_kit::*;
+use netsu::control::{HostPhase, Snapshot};
 
 use crate::settings::{self, Settings, ThemeSetting};
 use crate::store::{SessionStore, StoreEvent};
@@ -15,6 +21,7 @@ use crate::views::history::HistoryView;
 use crate::views::host_panel::HostPanel;
 use crate::views::logo::logo;
 use crate::views::run_panel::RunPanel;
+use crate::views::{card, muted, page_header, summary_line};
 use crate::{ZoomIn, ZoomOut, ZoomReset};
 
 /// Zoom levels as multiples of the 16 px base rem. Every size in the app is in rems, so
@@ -23,11 +30,37 @@ const ZOOM_STEPS: [f32; 8] = [0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
 const DEFAULT_ZOOM: usize = 2;
 const BASE_REM_PX: f32 = 16.0;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Run,
+    Host,
+    History,
+    Settings,
+}
+
+impl Page {
+    fn heading(self) -> (&'static str, &'static str) {
+        match self {
+            Page::Run => (
+                "Run a test",
+                "Measure the speed from this machine to another netsu or iperf3 server.",
+            ),
+            Page::Host => (
+                "Host a test",
+                "Let another machine run a test against this one.",
+            ),
+            Page::History => ("History", "Tests run from this app, newest first."),
+            Page::Settings => ("Settings", "Appearance and text size."),
+        }
+    }
+}
+
 pub struct AppState {
     store: Entity<SessionStore>,
     run: Entity<RunPanel>,
     host: Entity<HostPanel>,
     history: Entity<HistoryView>,
+    page: Page,
     zoom: usize,
     theme: ThemeSetting,
     /// Where the settings are saved; `None` when the platform has no config directory,
@@ -65,6 +98,7 @@ impl AppState {
             run,
             host,
             history,
+            page: Page::Run,
             zoom: DEFAULT_ZOOM,
             theme: saved.theme,
             settings_path,
@@ -92,18 +126,103 @@ impl AppState {
         cx.notify();
     }
 
-    /// One of the three theme choices in the title bar, selected when it is current.
-    fn theme_choice(
+    fn nav_item(
         &self,
-        theme: ThemeSetting,
+        page: Page,
         label: &'static str,
+        icon: IconName,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        Button::new(label)
-            .label(label)
-            .ghost()
-            .selected(self.theme == theme)
-            .on_click(cx.listener(move |this, _, window, cx| this.set_theme(theme, window, cx)))
+    ) -> SidebarMenuItem {
+        SidebarMenuItem::new(label)
+            .icon(Icon::new(icon))
+            .active(self.page == page)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.page = page;
+                cx.notify();
+            }))
+    }
+
+    fn settings_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let order = [
+            ThemeSetting::System,
+            ThemeSetting::Light,
+            ThemeSetting::Dark,
+        ];
+        let selected = order.iter().position(|t| *t == self.theme).unwrap_or(0);
+        let appearance = TabBar::new("theme-choice")
+            .segmented()
+            .selected_index(selected)
+            .on_click(cx.listener(move |this, index: &usize, window, cx| {
+                if let Some(theme) = order.get(*index) {
+                    this.set_theme(*theme, window, cx);
+                }
+            }))
+            .children(["System", "Light", "Dark"].map(|label| Tab::new().label(label)));
+
+        let zoom = h_flex()
+            .gap_2()
+            .items_center()
+            .child(
+                Button::new("zoom-out")
+                    .label("−")
+                    .outline()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.set_zoom(this.zoom.saturating_sub(1), window, cx)
+                    })),
+            )
+            .child(
+                div()
+                    .w(rems(4.0))
+                    .text_center()
+                    .child(format!("{:.0}%", ZOOM_STEPS[self.zoom] * 100.0)),
+            )
+            .child(Button::new("zoom-in").label("+").outline().on_click(
+                cx.listener(|this, _, window, cx| this.set_zoom(this.zoom + 1, window, cx)),
+            ))
+            .child(Button::new("zoom-reset").label("Reset").ghost().on_click(
+                cx.listener(|this, _, window, cx| this.set_zoom(DEFAULT_ZOOM, window, cx)),
+            ));
+
+        let location = self
+            .settings_path
+            .as_ref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| "not saved (no config directory)".into());
+        let version = self.store.read(cx).snapshot.version.clone();
+
+        v_flex()
+            .gap_5()
+            .child(card(
+                "Appearance",
+                v_flex()
+                    .gap_3()
+                    .child(muted(
+                        "System follows your operating system and changes with it.",
+                        cx,
+                    ))
+                    .child(appearance),
+                cx,
+            ))
+            .child(card(
+                "Text size",
+                v_flex()
+                    .gap_3()
+                    .child(muted(
+                        "Cmd + and Cmd − on macOS, Ctrl + and Ctrl − elsewhere.",
+                        cx,
+                    ))
+                    .child(zoom),
+                cx,
+            ))
+            .child(card(
+                "About",
+                v_flex()
+                    .gap_2()
+                    .child(summary_line("Version", &version, cx))
+                    .child(summary_line("Settings file", &location, cx)),
+                cx,
+            ))
+            .into_any_element()
     }
 }
 
@@ -117,55 +236,96 @@ fn apply_theme(theme: ThemeSetting, window: &mut Window, cx: &mut App) {
     }
 }
 
+/// What the status bar says about the app right now, and whether it is busy.
+fn activity(snapshot: &Snapshot) -> (bool, String) {
+    if let Some(run) = &snapshot.run {
+        let text = match run.intervals.last() {
+            None => format!("Connecting to {}", run.spec.target),
+            Some(interval) => format!(
+                "Testing {} to {}: {:.1} Mbit/s",
+                run.spec.transport,
+                run.spec.target,
+                interval.bits_per_second / 1_000_000.0
+            ),
+        };
+        return (true, text);
+    }
+    if let Some(host) = &snapshot.host {
+        let text = match host.phase {
+            HostPhase::Starting => "Starting host".to_string(),
+            HostPhase::Listening => match host.info.as_ref().and_then(|info| info.port) {
+                Some(port) => format!("Hosting on port {port}"),
+                None => "Hosting".to_string(),
+            },
+        };
+        return (matches!(host.phase, HostPhase::Starting), text);
+    }
+    (false, "Ready".to_string())
+}
+
 impl Render for AppState {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (version, error) = {
+        let (version, error, busy, status) = {
             let state = self.store.read(cx);
-            (state.snapshot.version.clone(), state.last_error.clone())
+            let (busy, status) = activity(&state.snapshot);
+            (
+                state.snapshot.version.clone(),
+                state.last_error.clone(),
+                busy,
+                status,
+            )
         };
         let colors = cx.theme().colors;
 
         let title_bar = TitleBar::new().child(
             h_flex()
-                .w_full()
-                .justify_between()
+                .gap_2()
                 .items_center()
+                .child(logo(px(22.0), cx))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child("netsu"))
                 .child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(logo(px(22.0), cx))
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child("netsu"))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(colors.muted_foreground)
-                                .child(format!("v{version}")),
-                        ),
-                )
-                .child(
-                    h_flex()
-                        .gap_1()
-                        .items_center()
-                        .pr_3()
-                        .child(self.theme_choice(ThemeSetting::System, "System", cx))
-                        .child(self.theme_choice(ThemeSetting::Light, "Light", cx))
-                        .child(self.theme_choice(ThemeSetting::Dark, "Dark", cx)),
+                    div()
+                        .text_xs()
+                        .text_color(colors.muted_foreground)
+                        .child(format!("v{version}")),
                 ),
         );
 
-        let mut body = v_flex().gap_4().p_6().child(self.header_row(cx));
+        let sidebar = Sidebar::new("nav")
+            .child(
+                SidebarGroup::new("Tests").child(
+                    SidebarMenu::new()
+                        .child(self.nav_item(Page::Run, "Run", IconName::Gauge, cx))
+                        .child(self.nav_item(Page::Host, "Host", IconName::Server, cx))
+                        .child(self.nav_item(Page::History, "History", IconName::Clock, cx)),
+                ),
+            )
+            .child(
+                SidebarGroup::new("App").child(SidebarMenu::new().child(self.nav_item(
+                    Page::Settings,
+                    "Settings",
+                    IconName::Settings,
+                    cx,
+                ))),
+            );
 
+        let (title, subtitle) = self.page.heading();
+        let mut content = v_flex()
+            .gap_5()
+            .p_6()
+            .child(page_header(title, subtitle, cx));
         if let Some(message) = error {
             let store = self.store.clone();
-            body = body.child(
+            content = content.child(
                 h_flex()
                     .justify_between()
                     .items_center()
                     .gap_3()
                     .p_3()
-                    .rounded(rems(0.375))
-                    .bg(colors.danger.opacity(0.12))
+                    .rounded(rems(0.5))
+                    .border_1()
+                    .border_color(colors.danger.opacity(0.4))
+                    .bg(colors.danger.opacity(0.1))
                     .child(div().text_color(colors.danger).child(message))
                     .child(
                         Button::new("dismiss-error")
@@ -177,22 +337,31 @@ impl Render for AppState {
                     ),
             );
         }
+        content = content.child(match self.page {
+            Page::Run => self.run.clone().into_any_element(),
+            Page::Host => self.host.clone().into_any_element(),
+            Page::History => self.history.clone().into_any_element(),
+            Page::Settings => self.settings_page(cx),
+        });
 
-        body = body
-            .child(
-                h_flex()
-                    .gap_4()
-                    .items_start()
-                    .child(div().flex_1().min_w_0().child(self.run.clone()))
-                    .child(div().flex_1().min_w_0().child(self.host.clone())),
-            )
-            .child(self.history.clone());
+        let mut left = h_flex().gap_2().items_center();
+        if busy {
+            left = left.child(Spinner::new().xsmall());
+        }
+        let left = left.child(div().child(status));
+        let right = h_flex()
+            .gap_4()
+            .items_center()
+            .text_color(colors.muted_foreground)
+            .child(div().child(format!("Zoom {:.0}%", ZOOM_STEPS[self.zoom] * 100.0)))
+            .child(div().child(format!("netsu {version}")));
 
         v_flex()
             .size_full()
             .track_focus(&self.focus)
             .bg(colors.background)
             .text_color(colors.foreground)
+            .text_size(rems(0.875))
             .on_action(
                 cx.listener(|this, _: &ZoomIn, window, cx| {
                     this.set_zoom(this.zoom + 1, window, cx)
@@ -206,25 +375,21 @@ impl Render for AppState {
             }))
             .child(title_bar)
             .child(
-                div()
-                    .id("body")
+                h_flex()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .child(body),
+                    .items_stretch()
+                    .child(div().w(rems(16.0)).h_full().flex_none().child(sidebar))
+                    .child(
+                        div()
+                            .id("body")
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .child(content),
+                    ),
             )
-    }
-}
-
-impl AppState {
-    /// The zoom level, shown at the top right of the page.
-    fn header_row(&self, cx: &App) -> impl IntoElement {
-        let colors = cx.theme().colors;
-        h_flex().justify_end().items_center().child(
-            div()
-                .text_size(rems(0.75))
-                .text_color(colors.muted_foreground)
-                .child(format!("{:.0}%", ZOOM_STEPS[self.zoom] * 100.0)),
-        )
+            .child(StatusBar::new().left(left).right(right))
     }
 }

@@ -1,10 +1,10 @@
-//! The Host panel: starts a netsu test server on this machine, shows how another machine
-//! reaches it, and charts the incoming test.
+//! The Host page: starts a netsu test server here, shows how another machine reaches it,
+//! and shows the incoming test live.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::group_box::GroupBox;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{h_flex, v_flex, Selectable as _};
+use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::{h_flex, v_flex, Sizable as _};
 use gpui_kit::*;
 use netsu::control::{HostPhase, TransportKind};
 
@@ -13,7 +13,9 @@ use crate::present::{current_mbps, gauge_max_mbps, host_headline, host_test_line
 use crate::store::{SessionStore, StoreEvent};
 use crate::views::chart::throughput_chart;
 use crate::views::gauge::speedometer;
-use crate::views::{big_number, field, muted, new_input, summary_line, value_of};
+use crate::views::{
+    big_number, card, empty_state, field, muted, new_input, summary_line, value_of,
+};
 
 pub struct HostPanel {
     store: Entity<SessionStore>,
@@ -59,108 +61,134 @@ impl Render for HostPanel {
         let snapshot = self.store.read(cx).snapshot.clone();
         let form = self.form(cx);
 
-        let transport_buttons: Vec<_> = host_transports(&snapshot.transports)
-            .into_iter()
-            .map(|kind| {
-                Button::new(kind.as_str())
-                    .label(kind.as_str())
-                    .selected(kind == self.transport)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.transport = kind;
-                        cx.notify();
-                    }))
-            })
-            .collect();
+        let kinds: Vec<TransportKind> = host_transports(&snapshot.transports);
+        let selected = kinds
+            .iter()
+            .position(|kind| *kind == self.transport)
+            .unwrap_or(0);
+        let choices = kinds.clone();
+        let transport = TabBar::new("host-transport")
+            .segmented()
+            .small()
+            .selected_index(selected)
+            .on_click(cx.listener(move |this, index: &usize, _, cx| {
+                if let Some(kind) = choices.get(*index) {
+                    this.transport = *kind;
+                    cx.notify();
+                }
+            }))
+            .children(kinds.iter().map(|kind| Tab::new().label(kind.as_str())));
 
-        let mut controls = v_flex().gap_3().child(field(
-            "Transport",
-            h_flex().gap_2().flex_wrap().children(transport_buttons),
-            cx,
-        ));
+        let mut config = v_flex().gap_4().child(field("Transport", transport, cx));
         if form.shows_port() {
-            controls = controls.child(field("Port", Input::new(&self.port), cx));
+            config = config.child(field("Port", Input::new(&self.port), cx));
         }
         if form.shows_signal_url() {
-            controls = controls.child(field("Signal URL", Input::new(&self.signal_url), cx));
+            config = config.child(field("Signal URL", Input::new(&self.signal_url), cx));
         }
         let action = if snapshot.host.is_some() {
             let store = self.store.clone();
             Button::new("host-stop")
-                .label("Stop")
+                .label("Stop hosting")
                 .danger()
+                .w_full()
                 .on_click(move |_, _, cx| store.update(cx, |store, cx| store.stop_host(cx)))
                 .into_any_element()
         } else {
             Button::new("host-start")
                 .label("Start hosting")
                 .primary()
+                .w_full()
                 .on_click(cx.listener(|this, _, _, cx| this.start(cx)))
                 .into_any_element()
         };
-        controls = controls.child(h_flex().child(action));
+        config = config.child(action);
 
-        let body: AnyElement = match &snapshot.host {
+        let live: AnyElement = match &snapshot.host {
             None => {
-                let stopped = snapshot
+                let message = snapshot
                     .host_stop_reason
                     .as_ref()
                     .map(|reason| format!("Stopped: {reason}"))
-                    .unwrap_or_else(|| {
-                        "Start hosting so another machine can run a test here.".into()
-                    });
-                muted(stopped, cx).into_any_element()
+                    .unwrap_or_else(|| "Another machine can run a test against this one.".into());
+                card("Hosting", empty_state("Not hosting", &message, cx), cx).into_any_element()
             }
             Some(host) => {
                 let phase = match host.phase {
                     HostPhase::Starting => "Starting",
                     HostPhase::Listening => "Listening",
                 };
-                let mut lines = v_flex().gap_1().child(summary_line("Status", phase, cx));
+                let mut connection = v_flex().gap_2().child(summary_line("Status", phase, cx));
                 if let Some(info) = &host.info {
                     if !info.addresses.is_empty() {
-                        lines =
-                            lines.child(summary_line("Addresses", &info.addresses.join(", "), cx));
+                        connection = connection.child(summary_line(
+                            "Addresses",
+                            &info.addresses.join(", "),
+                            cx,
+                        ));
                     }
                     if let Some(code) = &info.code {
-                        lines = lines.child(summary_line("Code", code, cx));
+                        connection = connection.child(summary_line("Code", code, cx));
                     }
                     if let Some(ticket) = &info.ticket {
-                        lines = lines.child(summary_line("Ticket", ticket, cx));
+                        connection = connection.child(summary_line("Ticket", ticket, cx));
                     }
                     let command = info.client_command.clone();
-                    lines = lines
-                        .child(summary_line(
-                            "Run on the other machine",
-                            &info.client_command,
-                            cx,
-                        ))
-                        .child(Button::new("host-copy").label("Copy command").on_click(
-                            move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(command.clone()))
-                            },
-                        ));
+                    connection = connection
+                        .child(summary_line("Run on the other machine", &command, cx))
+                        .child(
+                            h_flex().pt_1().child(
+                                Button::new("host-copy")
+                                    .label("Copy command")
+                                    .ghost()
+                                    .on_click(move |_, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            command.clone(),
+                                        ))
+                                    }),
+                            ),
+                        );
                 }
-                let mut panel = v_flex()
-                    .gap_2()
-                    .child(lines)
-                    .child(big_number(host_headline(&host.intervals)))
-                    .child(speedometer(
-                        "host-gauge",
-                        current_mbps(&host.intervals),
-                        gauge_max_mbps(&host.intervals),
-                        cx,
-                    ))
+                let mut body = v_flex()
+                    .gap_5()
+                    .child(connection)
+                    .child(
+                        h_flex()
+                            .gap_6()
+                            .items_center()
+                            .flex_wrap()
+                            .child(div().w(rems(13.0)).flex_none().child(speedometer(
+                                "host-gauge",
+                                current_mbps(&host.intervals),
+                                gauge_max_mbps(&host.intervals),
+                                cx,
+                            )))
+                            .child(
+                                v_flex()
+                                    .gap_2()
+                                    .flex_1()
+                                    .min_w(rems(12.0))
+                                    .child(big_number(host_headline(&host.intervals)))
+                                    .child(muted("Incoming test", cx)),
+                            ),
+                    )
                     .child(throughput_chart("host-chart", &host.intervals, cx));
                 if let Some(test) = &host.last_test {
-                    panel = panel.child(summary_line("Last test", &host_test_line(test), cx));
+                    body = body.child(summary_line("Last test", &host_test_line(test), cx));
                 }
-                panel.into_any_element()
+                card("Hosting", body, cx).into_any_element()
             }
         };
 
-        GroupBox::new()
-            .id("host")
-            .title("Host a test")
-            .child(v_flex().gap_4().child(controls).child(body))
+        h_flex()
+            .gap_4()
+            .items_start()
+            .child(
+                div()
+                    .w(rems(22.0))
+                    .flex_none()
+                    .child(card("Host setup", config, cx)),
+            )
+            .child(div().flex_1().min_w_0().child(live))
     }
 }
