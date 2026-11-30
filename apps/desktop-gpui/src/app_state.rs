@@ -9,6 +9,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::status_bar::StatusBar;
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _, TitleBar};
@@ -63,6 +64,7 @@ pub struct AppState {
     page: Page,
     zoom: usize,
     theme: ThemeSetting,
+    glass: bool,
     /// Where the settings are saved; `None` when the platform has no config directory,
     /// in which case the choice lasts only for this run.
     settings_path: Option<PathBuf>,
@@ -79,7 +81,7 @@ impl AppState {
         // While the setting is System, a change in the OS appearance re-applies the theme.
         let appearance = cx.observe_window_appearance(window, |this, window, cx| {
             if this.theme == ThemeSetting::System {
-                Theme::sync_system_appearance(Some(window), cx);
+                apply_look(ThemeSetting::System, this.glass, window, cx);
             }
         });
         let focus = cx.focus_handle();
@@ -89,7 +91,7 @@ impl AppState {
             .as_deref()
             .map(settings::load)
             .unwrap_or_default();
-        apply_theme(saved.theme, window, cx);
+        apply_look(saved.theme, saved.glass, window, cx);
         let run = cx.new(|cx| RunPanel::new(store.clone(), window, cx));
         let host = cx.new(|cx| HostPanel::new(store.clone(), window, cx));
         let history = cx.new(|cx| HistoryView::new(store.clone(), cx));
@@ -101,6 +103,7 @@ impl AppState {
             page: Page::Run,
             zoom: DEFAULT_ZOOM,
             theme: saved.theme,
+            glass: saved.glass,
             settings_path,
             focus,
             _subscription: subscription,
@@ -114,9 +117,20 @@ impl AppState {
         cx.notify();
     }
 
+    fn set_glass(&mut self, glass: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.glass = glass;
+        apply_look(self.theme, glass, window, cx);
+        if let Some(path) = &self.settings_path {
+            if let Err(error) = settings::update(path, |s| s.glass = glass) {
+                eprintln!("netsu-gpui: could not save settings: {error}");
+            }
+        }
+        cx.notify();
+    }
+
     fn set_theme(&mut self, theme: ThemeSetting, window: &mut Window, cx: &mut Context<Self>) {
         self.theme = theme;
-        apply_theme(theme, window, cx);
+        apply_look(theme, self.glass, window, cx);
         if let Some(path) = &self.settings_path {
             // A failed save keeps the choice for this run; the next start falls back.
             if let Err(error) = settings::update(path, |s| s.theme = theme) {
@@ -205,6 +219,24 @@ impl AppState {
                 cx,
             ))
             .child(card(
+                "Window",
+                v_flex()
+                    .gap_3()
+                    .child(muted(
+                        "Frosted glass lets the desktop show softly through the window. Turn it off if the blur looks wrong on your system.",
+                        cx,
+                    ))
+                    .child(
+                        Switch::new("window-glass")
+                            .checked(self.glass)
+                            .label("Frosted glass background")
+                            .on_change(cx.listener(|this, checked: &bool, window, cx| {
+                                this.set_glass(*checked, window, cx)
+                            })),
+                    ),
+                cx,
+            ))
+            .child(card(
                 "Text size",
                 v_flex()
                     .gap_3()
@@ -227,9 +259,12 @@ impl AppState {
     }
 }
 
-/// Applies a theme choice to every window. `System` reads the OS appearance now and on
-/// every later change (see the observer in `AppState::new`).
-fn apply_theme(theme: ThemeSetting, window: &mut Window, cx: &mut App) {
+/// Applies the theme choice and the glass setting to the window. `System` reads the OS
+/// appearance now and on every later change (see the observer in `AppState::new`).
+///
+/// Every step runs on each call, because `Theme::change` reloads the colours from the
+/// theme file; the glass tint is therefore applied fresh each time and never stacks.
+fn apply_look(theme: ThemeSetting, glass: bool, window: &mut Window, cx: &mut App) {
     match theme {
         ThemeSetting::System => Theme::sync_system_appearance(Some(window), cx),
         ThemeSetting::Light => Theme::change(ThemeMode::Light, Some(window), cx),
@@ -241,6 +276,19 @@ fn apply_theme(theme: ThemeSetting, window: &mut Window, cx: &mut App) {
     let theme = Theme::global_mut(cx);
     theme.radius = px(10.);
     theme.radius_lg = px(16.);
+    if glass {
+        // The window blur shows through translucent surfaces. Text, borders and accents stay
+        // opaque so the content keeps its contrast.
+        let colors = &mut theme.colors;
+        colors.background = colors.background.opacity(0.6);
+        colors.sidebar = colors.sidebar.opacity(0.5);
+        colors.title_bar = colors.title_bar.opacity(0.5);
+    }
+    window.set_background_appearance(if glass {
+        WindowBackgroundAppearance::Blurred
+    } else {
+        WindowBackgroundAppearance::Opaque
+    });
 }
 
 /// What the status bar says about the app right now, and whether it is busy.

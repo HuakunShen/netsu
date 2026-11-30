@@ -24,9 +24,10 @@ pub fn logo(size: Pixels, cx: &App) -> impl IntoElement {
             let s = bounds.size.width.min(bounds.size.height);
             let stroke = s * 0.13;
             let radius = s * 0.34;
+            // Raised to match the app icon, where the dial sits 24 of 512 units higher.
             let center = point(
                 bounds.origin.x + bounds.size.width / 2.0,
-                bounds.origin.y + s * 0.6,
+                bounds.origin.y + s * 0.55,
             );
             if let Some(path) = arc_path(center, radius, START_DEG, SWEEP_DEG, stroke) {
                 window.paint_path(path, track);

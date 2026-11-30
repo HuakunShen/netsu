@@ -37,11 +37,24 @@ impl ThemeSetting {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub theme: ThemeSetting,
     /// Test targets the user typed or picked, newest first, without duplicates.
     pub recent_hosts: Vec<String>,
+    /// Frosted, see-through window background. On by default; the switch in Settings turns
+    /// it off for platforms or users where the blur looks wrong.
+    pub glass: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            theme: ThemeSetting::default(),
+            recent_hosts: Vec::new(),
+            glass: true,
+        }
+    }
 }
 
 impl Settings {
@@ -92,9 +105,14 @@ pub fn parse(text: &str) -> Settings {
         .and_then(|theme| theme.as_str())
         .and_then(ThemeSetting::parse)
         .unwrap_or_default();
+    let glass = value
+        .get("glass")
+        .and_then(|glass| glass.as_bool())
+        .unwrap_or(true);
     let mut settings = Settings {
         theme,
         recent_hosts: Vec::new(),
+        glass,
     };
     if let Some(hosts) = value.get("recent_hosts").and_then(|hosts| hosts.as_array()) {
         // Insert oldest first so the newest entry ends up at the front, applying the
@@ -121,6 +139,7 @@ pub fn save(path: &Path, settings: &Settings) -> std::io::Result<()> {
     let text = serde_json::json!({
         "theme": settings.theme.as_str(),
         "recent_hosts": settings.recent_hosts,
+        "glass": settings.glass,
     })
     .to_string();
     let temporary = path.with_extension("json.tmp");
@@ -241,12 +260,22 @@ mod tests {
         let mut settings = Settings {
             theme: ThemeSetting::Light,
             recent_hosts: vec![],
+            glass: false,
         };
         settings.remember_host("box.local");
         save(&path, &settings).expect("save");
         assert_eq!(load(&path), settings);
         assert_eq!(load(&dir.join("missing.json")), Settings::default());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn glass_is_on_unless_the_file_turns_it_off() {
+        assert!(Settings::default().glass);
+        assert!(parse("{}").glass);
+        assert!(parse(r#"{"glass":true}"#).glass);
+        assert!(!parse(r#"{"glass":false}"#).glass);
+        assert!(parse(r#"{"glass":"no"}"#).glass);
     }
 
     #[test]
