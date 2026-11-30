@@ -4,6 +4,7 @@
 //! is shared with the TypeScript implementation in `packages/netsu`.
 
 pub mod client;
+pub mod control;
 #[cfg(any(feature = "iroh", feature = "webrtc"))]
 mod crypto;
 #[cfg(feature = "input-demo")]

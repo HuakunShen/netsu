@@ -17,7 +17,9 @@
 use std::time::{Duration, Instant};
 
 #[cfg(feature = "webrtc")]
-use super::{DEFAULT_STUN_URL, parse_stun_urls, webrtc_stun_args};
+use netsu::control::defaults::{DEFAULT_SIGNAL_URL, DEFAULT_STUN_URL, parse_stun_urls};
+#[cfg(feature = "webrtc")]
+use netsu::control::hint::webrtc_stun_args;
 
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
@@ -60,8 +62,6 @@ const T: Theme = Theme {
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
-#[cfg(feature = "webrtc")]
-const DEFAULT_SIGNAL_URL: &str = "https://rendez-key.xc.huakun.tech/v1/signal";
 #[cfg(feature = "webrtc")]
 fn webrtc_defaults_with(lookup: impl Fn(&str) -> Option<String>) -> (String, String) {
     let signal_url = lookup("NETSU_SIGNAL_URL").unwrap_or_else(|| DEFAULT_SIGNAL_URL.to_string());
