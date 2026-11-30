@@ -25,7 +25,11 @@ fn main() {
         return;
     }
 
-    let dist = Path::new("web-dist");
+    // The generated `include_bytes!` paths are resolved relative to OUT_DIR, so
+    // the dist directory must be absolute or every embed fails to compile.
+    let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("set by cargo"));
+    let dist_path = manifest.join("web-dist");
+    let dist = dist_path.as_path();
     let index = dist.join("index.html");
     let require = std::env::var_os("NETSU_REQUIRE_WEB_DIST").is_some_and(|value| value == "1");
 
