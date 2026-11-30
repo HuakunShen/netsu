@@ -4,6 +4,8 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::progress::Progress;
+use gpui_kit::component::searchable_list::SearchableVec;
+use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{h_flex, v_flex, Sizable as _};
@@ -41,8 +43,27 @@ pub struct RunPanel {
     ssh_hosts: Vec<SshHost>,
     /// Targets the user ran recently, newest first; shared with the settings file.
     recent_hosts: Vec<String>,
+    /// The searchable list of known hosts (SSH aliases, then recent targets). Picking one
+    /// fills the Host field; the field stays free-typed for anything else.
+    host_pick: Entity<SelectState<SearchableVec<String>>>,
     settings_path: Option<PathBuf>,
     _subscription: Subscription,
+    _pick_subscription: Subscription,
+}
+
+/// The entries of the host picker: SSH aliases first, then recent targets not already listed.
+fn host_choices(ssh: &[SshHost], recent: &[String]) -> Vec<String> {
+    let mut choices: Vec<String> = Vec::new();
+    for name in ssh
+        .iter()
+        .map(|host| host.alias.clone())
+        .chain(recent.iter().cloned())
+    {
+        if !choices.contains(&name) {
+            choices.push(name);
+        }
+    }
+    choices
 }
 
 impl RunPanel {
@@ -55,6 +76,20 @@ impl RunPanel {
             .map(settings::load)
             .unwrap_or_default()
             .recent_hosts;
+        let ssh_hosts = ssh_config::load_default();
+        let choices = host_choices(&ssh_hosts, &recent_hosts);
+        let host_pick = cx.new(|cx| {
+            SelectState::new(SearchableVec::new(choices), None, window, cx).searchable(true)
+        });
+        let pick_subscription = cx.subscribe_in(
+            &host_pick,
+            window,
+            |this, _, event: &SelectEvent<SearchableVec<String>>, window, cx| {
+                if let SelectEvent::Confirm(Some(host)) = event {
+                    this.choose_target(host.clone(), window, cx);
+                }
+            },
+        );
         Self {
             store,
             transport: defaults.transport,
@@ -66,10 +101,12 @@ impl RunPanel {
             bandwidth: new_input("for example 5M", &defaults.bandwidth, window, cx),
             len: new_input("for example 128K", &defaults.len, window, cx),
             signal_url: new_input("default", &defaults.signal_url, window, cx),
-            ssh_hosts: ssh_config::load_default(),
+            ssh_hosts,
             recent_hosts,
+            host_pick,
             settings_path,
             _subscription: subscription,
+            _pick_subscription: pick_subscription,
         }
     }
 
@@ -87,14 +124,18 @@ impl RunPanel {
         }
     }
 
-    /// Remembers a target in memory and in the settings file.
-    fn remember_target(&mut self, target: &str) {
+    /// Remembers a target in memory and in the settings file, and adds it to the picker.
+    fn remember_target(&mut self, target: &str, window: &mut Window, cx: &mut Context<Self>) {
         remember_recent(&mut self.recent_hosts, target);
         if let Some(path) = &self.settings_path {
             if let Err(error) = settings::update(path, |s| s.remember_host(target)) {
                 eprintln!("netsu-gpui: could not save recent hosts: {error}");
             }
         }
+        let choices = host_choices(&self.ssh_hosts, &self.recent_hosts);
+        self.host_pick.update(cx, |state, cx| {
+            state.set_items(SearchableVec::new(choices), window, cx)
+        });
     }
 
     /// Puts a picked host into the target field.
@@ -103,61 +144,12 @@ impl RunPanel {
             .update(cx, |state, cx| state.set_value(value, window, cx));
     }
 
-    /// A labelled row of clickable host chips.
-    fn chip_row(
-        &self,
-        label: &'static str,
-        prefix: &'static str,
-        values: Vec<String>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let chips: Vec<AnyElement> = values
-            .into_iter()
-            .enumerate()
-            .map(|(index, value)| {
-                let picked = value.clone();
-                Button::new(SharedString::from(format!("{prefix}-{index}")))
-                    .label(value)
-                    .ghost()
-                    .xsmall()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.choose_target(picked.clone(), window, cx)
-                    }))
-                    .into_any_element()
-            })
-            .collect();
-        v_flex()
-            .gap_1()
-            .child(muted(label, cx))
-            .child(h_flex().flex_wrap().gap_1().children(chips))
-            .into_any_element()
-    }
-
-    /// The picker under the Host field: SSH config aliases, then recent targets.
-    fn target_suggestions(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut rows = Vec::new();
-        let aliases: Vec<String> = self
-            .ssh_hosts
-            .iter()
-            .take(12)
-            .map(|host| host.alias.clone())
-            .collect();
-        if !aliases.is_empty() {
-            rows.push(self.chip_row("From ~/.ssh/config", "ssh", aliases, cx));
-        }
-        let recent: Vec<String> = self.recent_hosts.iter().take(6).cloned().collect();
-        if !recent.is_empty() {
-            rows.push(self.chip_row("Recent", "recent", recent, cx));
-        }
-        rows
-    }
-
-    fn start(&mut self, cx: &mut Context<Self>) {
+    fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let outcome = self.form(cx).to_spec();
         let store = self.store.clone();
         match outcome {
             Ok(spec) => {
-                self.remember_target(&spec.target);
+                self.remember_target(&spec.target, window, cx);
                 store.update(cx, |store, cx| store.start_run(spec, cx))
             }
             Err(message) => store.update(cx, |store, cx| store.set_error(message, cx)),
@@ -180,7 +172,7 @@ impl Render for RunPanel {
         let choices = kinds.clone();
         let transport = TabBar::new("run-transport")
             .segmented()
-            .small()
+            .large()
             .selected_index(selected)
             .on_click(cx.listener(move |this, index: &usize, _, cx| {
                 if let Some(kind) = choices.get(*index) {
@@ -195,10 +187,12 @@ impl Render for RunPanel {
             .child(field("Transport", transport, cx))
             .child(field(
                 form.target_label(),
-                v_flex()
-                    .gap_3()
-                    .child(Input::new(&self.target))
-                    .children(self.target_suggestions(cx)),
+                v_flex().gap_2().child(Input::new(&self.target)).child(
+                    Select::new(&self.host_pick)
+                        .placeholder("Search ~/.ssh/config or recent hosts")
+                        .search_placeholder("Type to filter")
+                        .w_full(),
+                ),
                 cx,
             ));
         if form.shows_port() {
@@ -250,7 +244,7 @@ impl Render for RunPanel {
                 .label("Start test")
                 .primary()
                 .w_full()
-                .on_click(cx.listener(|this, _, _, cx| this.start(cx)))
+                .on_click(cx.listener(|this, _, window, cx| this.start(window, cx)))
                 .into_any_element()
         };
         config = config.child(action);

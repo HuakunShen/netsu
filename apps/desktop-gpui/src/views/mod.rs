@@ -19,7 +19,7 @@ pub fn card(title: impl Into<SharedString>, body: impl IntoElement, cx: &App) ->
     let colors = cx.theme().colors;
     v_flex()
         .w_full()
-        .rounded(rems(0.5))
+        .rounded(cx.theme().radius_lg)
         .border_1()
         .border_color(colors.border)
         .bg(colors.background)
@@ -57,7 +57,7 @@ pub fn stat(label: &str, value: impl Into<SharedString>, cx: &App) -> Div {
         .min_w_0()
         .gap_1()
         .p_3()
-        .rounded(rems(0.5))
+        .rounded(cx.theme().radius)
         .border_1()
         .border_color(colors.border)
         .child(

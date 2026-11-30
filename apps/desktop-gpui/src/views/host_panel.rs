@@ -69,7 +69,7 @@ impl Render for HostPanel {
         let choices = kinds.clone();
         let transport = TabBar::new("host-transport")
             .segmented()
-            .small()
+            .large()
             .selected_index(selected)
             .on_click(cx.listener(move |this, index: &usize, _, cx| {
                 if let Some(kind) = choices.get(*index) {

@@ -151,6 +151,7 @@ impl AppState {
         let selected = order.iter().position(|t| *t == self.theme).unwrap_or(0);
         let appearance = TabBar::new("theme-choice")
             .segmented()
+            .large()
             .selected_index(selected)
             .on_click(cx.listener(move |this, index: &usize, window, cx| {
                 if let Some(theme) = order.get(*index) {
@@ -234,6 +235,12 @@ fn apply_theme(theme: ThemeSetting, window: &mut Window, cx: &mut App) {
         ThemeSetting::Light => Theme::change(ThemeMode::Light, Some(window), cx),
         ThemeSetting::Dark => Theme::change(ThemeMode::Dark, Some(window), cx),
     }
+    // Changing the theme resets the corner radii from the theme file, so set them after
+    // every change: every control the kit draws (buttons, inputs, tabs) follows `radius`,
+    // and our cards follow `radius_lg`.
+    let theme = Theme::global_mut(cx);
+    theme.radius = px(10.);
+    theme.radius_lg = px(16.);
 }
 
 /// What the status bar says about the app right now, and whether it is busy.
