@@ -4,15 +4,19 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::group_box::GroupBox;
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::progress::Progress;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{h_flex, v_flex, Selectable as _};
 use gpui_kit::*;
 use netsu::control::{RunOutcome, TransportKind};
 
 use crate::form::RunForm;
-use crate::present::{history_row, run_headline, summary_rows};
+use crate::present::{
+    current_mbps, gauge_max_mbps, history_row, run_headline, run_progress_percent, summary_rows,
+};
 use crate::store::{SessionStore, StoreEvent};
 use crate::views::chart::throughput_chart;
+use crate::views::gauge::speedometer;
 use crate::views::{big_number, field, muted, new_input, summary_line, value_of};
 
 pub struct RunPanel {
@@ -162,6 +166,17 @@ impl Render for RunPanel {
                         "{} to {} for {} s",
                         run.spec.transport, run.spec.target, run.spec.duration_secs
                     ),
+                    cx,
+                ))
+                .child(
+                    Progress::new("run-progress")
+                        .value(run_progress_percent(run))
+                        .accessibility_label("Test progress"),
+                )
+                .child(speedometer(
+                    "run-gauge",
+                    current_mbps(&run.intervals),
+                    gauge_max_mbps(&run.intervals),
                     cx,
                 ))
                 .child(throughput_chart("run-chart", &run.intervals, cx))

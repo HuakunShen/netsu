@@ -2,7 +2,7 @@
 //! unit-tested without a window.
 
 use netsu::control::{
-    HostTest, Interval, RunFailureKind, RunOutcome, RunRecord, RunSummary, Snapshot,
+    ActiveRun, HostTest, Interval, RunFailureKind, RunOutcome, RunRecord, RunSummary, Snapshot,
 };
 use netsu::format::{format_bits, format_bytes};
 
@@ -93,6 +93,41 @@ pub fn chart_points(intervals: &[Interval]) -> Vec<ChartPoint> {
         .collect()
 }
 
+/// Share of the run's duration already measured, 0 to 100, for the progress bar.
+pub fn run_progress_percent(run: &ActiveRun) -> f32 {
+    let duration = f64::from(run.spec.duration_secs);
+    if duration <= 0.0 {
+        return 0.0;
+    }
+    let elapsed = run.intervals.last().map_or(0.0, |interval| interval.end);
+    ((elapsed / duration) * 100.0).clamp(0.0, 100.0) as f32
+}
+
+/// The newest interval's rate in Mbit/s, or 0 before the first interval.
+pub fn current_mbps(intervals: &[Interval]) -> f64 {
+    intervals
+        .last()
+        .map_or(0.0, |interval| interval.bits_per_second / 1_000_000.0)
+}
+
+/// Full scale for a gauge: the smallest round value at least 10% above the peak
+/// rate seen so far, and never below 10 Mbit/s.
+pub fn gauge_max_mbps(intervals: &[Interval]) -> f64 {
+    const SCALES: [f64; 13] = [
+        10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1_000.0, 2_500.0, 5_000.0, 10_000.0, 25_000.0,
+        50_000.0, 100_000.0,
+    ];
+    let peak = intervals
+        .iter()
+        .map(|interval| interval.bits_per_second / 1_000_000.0)
+        .fold(0.0_f64, f64::max);
+    let needed = peak * 1.1;
+    SCALES
+        .into_iter()
+        .find(|scale| *scale >= needed)
+        .unwrap_or(SCALES[SCALES.len() - 1])
+}
+
 /// Label and value pairs for a finished run's summary: rates, bytes, UDP jitter and
 /// loss, and the connection details the transport reported.
 pub fn summary_rows(summary: &RunSummary) -> Vec<(String, String)> {
@@ -146,6 +181,46 @@ pub fn host_test_line(test: &HostTest) -> String {
 mod tests {
     use super::*;
     use netsu::control::{ActiveRun, RunSpec, TransportKind, UdpSummary};
+
+    fn mbps_at(end: f64, mbps: f64) -> Interval {
+        interval(end, mbps * 1_000_000.0)
+    }
+
+    #[test]
+    fn progress_follows_the_newest_interval_and_clamps() {
+        let mut run = ActiveRun {
+            id: 1,
+            spec: RunSpec {
+                duration_secs: 10,
+                ..spec(false)
+            },
+            started_at_ms: 0,
+            intervals: vec![],
+        };
+        assert_eq!(run_progress_percent(&run), 0.0);
+        run.intervals = vec![mbps_at(1.0, 90.0), mbps_at(5.0, 90.0)];
+        assert_eq!(run_progress_percent(&run), 50.0);
+        run.intervals.push(mbps_at(40.0, 90.0));
+        assert_eq!(run_progress_percent(&run), 100.0);
+    }
+
+    #[test]
+    fn current_rate_is_the_newest_interval_in_mbit() {
+        assert_eq!(current_mbps(&[]), 0.0);
+        assert_eq!(
+            current_mbps(&[mbps_at(1.0, 12.5), mbps_at(2.0, 40.0)]),
+            40.0
+        );
+    }
+
+    #[test]
+    fn gauge_scale_is_the_next_round_value_above_the_peak() {
+        assert_eq!(gauge_max_mbps(&[]), 10.0);
+        assert_eq!(gauge_max_mbps(&[mbps_at(1.0, 9.0)]), 10.0);
+        assert_eq!(gauge_max_mbps(&[mbps_at(1.0, 90.0)]), 100.0);
+        assert_eq!(gauge_max_mbps(&[mbps_at(1.0, 950.0)]), 2_500.0);
+        assert_eq!(gauge_max_mbps(&[mbps_at(1.0, 1.0e9)]), 100_000.0);
+    }
 
     fn spec(reverse: bool) -> RunSpec {
         RunSpec {

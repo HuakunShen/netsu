@@ -9,9 +9,10 @@ use gpui_kit::*;
 use netsu::control::{HostPhase, TransportKind};
 
 use crate::form::{host_transports, HostForm};
-use crate::present::{host_headline, host_test_line};
+use crate::present::{current_mbps, gauge_max_mbps, host_headline, host_test_line};
 use crate::store::{SessionStore, StoreEvent};
 use crate::views::chart::throughput_chart;
+use crate::views::gauge::speedometer;
 use crate::views::{big_number, field, muted, new_input, summary_line, value_of};
 
 pub struct HostPanel {
@@ -143,6 +144,12 @@ impl Render for HostPanel {
                     .gap_2()
                     .child(lines)
                     .child(big_number(host_headline(&host.intervals)))
+                    .child(speedometer(
+                        "host-gauge",
+                        current_mbps(&host.intervals),
+                        gauge_max_mbps(&host.intervals),
+                        cx,
+                    ))
                     .child(throughput_chart("host-chart", &host.intervals, cx));
                 if let Some(test) = &host.last_test {
                     panel = panel.child(summary_line("Last test", &host_test_line(test), cx));

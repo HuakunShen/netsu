@@ -1,6 +1,7 @@
 //! The three areas of the window (Run, Host, History) and what they share.
 
 pub mod chart;
+pub mod gauge;
 pub mod history;
 pub mod host_panel;
 pub mod run_panel;
