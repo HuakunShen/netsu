@@ -8,6 +8,7 @@ repository = "https://github.com/HuakunShen/netsu"
 readme = "README.md"
 keywords = ["iperf3", "network", "benchmark", "speedtest", "bandwidth"]
 categories = ["command-line-utilities", "network-programming"]
+build = "build.rs"
 exclude = ["tests/", "/target"]
 
 [package.metadata.binstall]
@@ -30,8 +31,8 @@ path = "src/main.rs"
 [features]
 # The default build includes every optional transport and UI. Use
 # --no-default-features for the smallest iperf3-compatible TCP+UDP tool.
-default = ["ws", "quic", "webrtc", "iroh", "tui", "input-demo"]
-all = ["ws", "quic", "webrtc", "iroh", "tui", "input-demo"]
+default = ["ws", "quic", "webrtc", "iroh", "tui", "input-demo", "web"]
+all = ["ws", "quic", "webrtc", "iroh", "tui", "input-demo", "web"]
 ws = ["dep:tokio-tungstenite", "dep:futures-util"]
 quic = [
   "dep:quinn", "dep:rustls", "dep:rcgen", "dep:sha2",
@@ -54,6 +55,9 @@ tui = ["dep:ratatui"]
 # kbm sharing demo (examples/kbm-demo.rs): OS input capture/injection via monio.
 # Implies iroh (the demo runs over one iroh connection). serde_json is a core dep.
 input-demo = ["iroh", "dep:monio"]
+# `netsu web`: an axum HTTP/SSE API plus the embedded SvelteKit page from
+# apps/web. Every test still runs in this process, never in the browser.
+web = ["dep:axum", "dep:tokio-stream"]
 
 [dependencies]
 tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "time", "io-util", "sync", "signal"] }
@@ -76,10 +80,12 @@ fundu = { version = "2.1.1", optional = true, default-features = false, features
 schemars = { version = "1", optional = true }
 sysinfo = { version = "0.37", optional = true }
 ratatui = { version = "0.30", optional = true }
+axum = { version = "0.8", optional = true, default-features = false, features = ["http1", "json", "query", "tokio"] }
+tokio-stream = { version = "0.1", optional = true, features = ["sync"] }
 monio = { version = "=0.1.1", optional = true, features = ["tokio", "recorder"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "env"] }
 thiserror = "2"
 anyhow = "1"
 rand = "0.8"
@@ -103,6 +109,8 @@ required-features = ["input-demo"]
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full", "test-util"] }
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
 libc = "0.2"
 # PEM encoding is test-only; production QUIC self-signing stays DER-only.
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }

@@ -300,6 +300,36 @@ self-describing ticket and needs no address. With
 straight from the menu — the TUI collects the role and code, then hands the bare
 terminal to the session (global input capture can't share the TUI screen).
 
+### Web UI (`netsu web`)
+
+`netsu web` serves a token-protected remote control from this machine. Tests
+run in the `netsu` process, never in the browser: open the printed URL on any
+device that can reach the host, and use the page to run a client test or host a
+server. The page needs no install and no test endpoint runs in the browser.
+
+```sh
+cargo run --features web -- web
+# netsu web: http://127.0.0.1:5280/?token=<token>
+```
+
+`--listen` defaults to `127.0.0.1:5280`. `--token` falls back to
+`NETSU_WEB_TOKEN`, then to 32 random hex characters generated at start. To
+reach it from another machine, listen on all interfaces:
+
+```sh
+cargo run --features web -- web --listen 0.0.0.0:5280
+```
+
+Every `/api/v1/*` request requires the token as `Authorization: Bearer <token>`
+or a `?token=` query parameter; static files need none. The page is served over
+plain HTTP. Anyone who can read the traffic can read the token and then make
+this machine open connections and listen on ports. On a network you do not
+control, keep the default loopback address and use an SSH tunnel
+(`ssh -L 5280:127.0.0.1:5280 host`) or put a TLS reverse proxy in front.
+
+The page is embedded at build time from `apps/web`; a crate built without it
+serves a placeholder explaining how to run `bun run build:web`.
+
 ### Keyboard/mouse demo (`--features input-demo`)
 
 A separate example (never in the default binary) for _perceived_ latency —

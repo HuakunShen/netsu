@@ -20,6 +20,8 @@ pub mod server;
 pub mod stats;
 pub mod streams;
 pub mod transport;
+#[cfg(feature = "web")]
+pub mod web;
 
 /// Crate version, sent on the wire as `client_version` during PARAM_EXCHANGE.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -51,6 +51,20 @@ enum Cmd {
     /// Interactive TUI for local and cross-device TCP/UDP/WS/iroh/QUIC/WebRTC tests.
     #[cfg(feature = "tui")]
     Tui,
+    /// Serve the token-protected web remote control.
+    #[cfg(feature = "web")]
+    Web(WebArgs),
+}
+
+#[cfg(feature = "web")]
+#[derive(Parser)]
+struct WebArgs {
+    /// Address to listen on.
+    #[arg(long, default_value = "127.0.0.1:5280")]
+    listen: String,
+    /// API token (default: $NETSU_WEB_TOKEN, else 32 random hex characters).
+    #[arg(long, env = "NETSU_WEB_TOKEN")]
+    token: Option<String>,
 }
 
 #[derive(Parser)]
@@ -202,6 +216,8 @@ async fn main() {
                 1
             }
         },
+        #[cfg(feature = "web")]
+        Cmd::Web(a) => run_web(a).await,
     };
     std::process::exit(code);
 }
@@ -681,6 +697,65 @@ async fn run_server(a: ServerArgs) -> i32 {
     0
 }
 
+#[cfg(feature = "web")]
+async fn run_web(a: WebArgs) -> i32 {
+    use netsu::control::Controller;
+
+    let listener = match tokio::net::TcpListener::bind(&a.listen).await {
+        Ok(listener) => listener,
+        Err(error) => {
+            eprintln!("netsu web: cannot listen on {}: {error}", a.listen);
+            return EXIT_RUNTIME;
+        }
+    };
+    let local = match listener.local_addr() {
+        Ok(local) => local,
+        Err(error) => {
+            eprintln!("netsu web: cannot read the bound address: {error}");
+            return EXIT_RUNTIME;
+        }
+    };
+    let token = a
+        .token
+        .filter(|token| !token.is_empty())
+        .unwrap_or_else(netsu::web::generate_token);
+
+    for url in web_urls(local, &token) {
+        println!("netsu web: {url}");
+    }
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+
+    let controller = Controller::new(tokio::runtime::Handle::current());
+    match netsu::web::serve(controller, listener, token, wait_for_shutdown()).await {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("netsu web: {error}");
+            EXIT_RUNTIME
+        }
+    }
+}
+
+/// The URLs a user can open. A wildcard listen address yields one per active
+/// IPv4 address, because that is what another machine can reach.
+#[cfg(feature = "web")]
+fn web_urls(local: std::net::SocketAddr, token: &str) -> Vec<String> {
+    let port = local.port();
+    let hosts: Vec<String> = if local.ip().is_unspecified() {
+        let mut hosts = active_ipv4s();
+        hosts.push("127.0.0.1".into());
+        hosts
+    } else {
+        vec![match local.ip() {
+            std::net::IpAddr::V4(ip) => ip.to_string(),
+            std::net::IpAddr::V6(ip) => format!("[{ip}]"),
+        }]
+    };
+    hosts
+        .into_iter()
+        .map(|host| format!("http://{host}:{port}/?token={token}"))
+        .collect()
+}
+
 async fn run_client_cmd(a: ClientArgs) -> i32 {
     let json = a.json;
     match run_client_inner(a).await {
@@ -997,6 +1072,25 @@ mod tests {
         assert_eq!(options.stun_urls, ["stun:flag.example:3478"]);
         let options = build_webrtc_options_with_env(signal, &[], false, Some("")).unwrap();
         assert!(options.stun_urls.is_empty());
+    }
+
+    #[cfg(feature = "web")]
+    #[test]
+    fn web_urls_follow_the_listen_address() {
+        let loopback = "127.0.0.1:5280".parse().unwrap();
+        assert_eq!(
+            web_urls(loopback, "abc"),
+            vec!["http://127.0.0.1:5280/?token=abc"]
+        );
+        let ipv6 = "[::1]:5280".parse().unwrap();
+        assert_eq!(web_urls(ipv6, "abc"), vec!["http://[::1]:5280/?token=abc"]);
+        let wildcard = "0.0.0.0:5280".parse().unwrap();
+        let urls = web_urls(wildcard, "abc");
+        assert!(!urls.is_empty());
+        assert!(
+            urls.iter()
+                .all(|url| url.starts_with("http://") && url.ends_with(":5280/?token=abc"))
+        );
     }
 
     #[test]

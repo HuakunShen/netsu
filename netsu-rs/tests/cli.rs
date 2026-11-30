@@ -342,3 +342,125 @@ async fn quic_cli_json_upload_and_reverse_are_pure_and_diagnostic() {
 
     let _ = server.kill().await;
 }
+
+#[cfg(feature = "web")]
+async fn http_get(port: u16, path: &str, token: Option<&str>) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .expect("web server accepts a connection");
+    let auth = token
+        .map(|token| format!("Authorization: Bearer {token}\r\n"))
+        .unwrap_or_default();
+    let request =
+        format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{auth}Connection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await.unwrap();
+    String::from_utf8_lossy(&response).into_owned()
+}
+
+/// Reads the first `netsu web:` line and returns `(port, token)`.
+#[cfg(feature = "web")]
+async fn read_web_url(child: &mut tokio::process::Child) -> (u16, String) {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let stdout = child.stdout.take().expect("stdout is piped");
+    let mut lines = BufReader::new(stdout).lines();
+    let line = tokio::time::timeout(std::time::Duration::from_secs(30), lines.next_line())
+        .await
+        .expect("the web server prints its URL")
+        .expect("stdout is readable")
+        .expect("stdout has a first line");
+    let rest = line
+        .strip_prefix("netsu web: http://127.0.0.1:")
+        .unwrap_or_else(|| panic!("unexpected web line: {line}"));
+    let (port, query) = rest.split_once("/?token=").expect("URL carries a token");
+    let port: u16 = port.parse().expect("URL carries a port");
+    assert_eq!(query.len(), 32, "token length: {query}");
+    (port, query.to_string())
+}
+
+#[cfg(feature = "web")]
+#[tokio::test]
+async fn web_prints_a_tokenized_url_and_serves_state() {
+    let mut child = Command::new(bin())
+        .args(["web", "--listen", "127.0.0.1:0", "--token", "abc123"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+
+    use tokio::io::AsyncBufReadExt;
+
+    let stdout = child.stdout.take().expect("stdout is piped");
+    let mut lines = tokio::io::BufReader::new(stdout).lines();
+    let line = tokio::time::timeout(std::time::Duration::from_secs(30), lines.next_line())
+        .await
+        .expect("the web server prints its URL")
+        .expect("stdout is readable")
+        .expect("stdout has a first line");
+    let rest = line
+        .strip_prefix("netsu web: http://127.0.0.1:")
+        .expect("printed URL");
+    let (port, token) = rest.split_once("/?token=").expect("URL carries a token");
+    assert_eq!(token, "abc123");
+    let port: u16 = port.parse().expect("URL carries a port");
+
+    let authorized = http_get(port, "/api/v1/state", Some("abc123")).await;
+    assert!(
+        authorized.starts_with("HTTP/1.1 200"),
+        "authorized response: {authorized}"
+    );
+    let unauthorized = http_get(port, "/api/v1/state", None).await;
+    assert!(
+        unauthorized.starts_with("HTTP/1.1 401"),
+        "unauthorized response: {unauthorized}"
+    );
+    assert!(!unauthorized.contains("abc123"));
+
+    let _ = child.kill().await;
+}
+
+#[cfg(feature = "web")]
+#[tokio::test]
+async fn web_generates_a_32_hex_token_when_none_is_given() {
+    let mut child = Command::new(bin())
+        .args(["web", "--listen", "127.0.0.1:0"])
+        .env_remove("NETSU_WEB_TOKEN")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+
+    let (_port, token) = read_web_url(&mut child).await;
+    assert_eq!(token.len(), 32);
+    assert!(
+        token
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+    );
+
+    let _ = child.kill().await;
+}
+
+#[cfg(feature = "web")]
+#[tokio::test]
+async fn web_reports_a_port_in_use() {
+    let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = occupied.local_addr().unwrap().port();
+
+    let out = Command::new(bin())
+        .args(["web", "--listen", &format!("127.0.0.1:{port}")])
+        .output()
+        .await
+        .unwrap();
+
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.starts_with("netsu web: "), "stderr: {stderr}");
+    drop(occupied);
+}

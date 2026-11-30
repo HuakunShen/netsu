@@ -42,6 +42,27 @@ build locally instead. See the
 On Debian/Ubuntu, default-feature source builds also need a C toolchain and
 `libx11-dev` and `libxtst-dev`.
 
+## Web UI
+
+`netsu web` turns the Rust CLI into a remote control: it serves a token-protected
+web page, and every test runs in the `netsu` process on that machine, never in
+the browser. Start it on the machine that will run the tests:
+
+```sh
+netsu web
+# netsu web: http://127.0.0.1:5280/?token=<token>
+```
+
+`--listen` defaults to `127.0.0.1:5280`; use `--listen 0.0.0.0:5280` to reach it
+from another device. The token comes from `--token`, then `NETSU_WEB_TOKEN`,
+then 32 random hex characters generated at start. Every `/api/v1/*` request
+needs it as `Authorization: Bearer <token>` or `?token=`; static files need
+none. The page is served over plain HTTP. Anyone who can read the traffic can
+read the token and then make this machine open connections and listen on ports.
+On a network you do not control, keep the default loopback address and use an
+SSH tunnel (`ssh -L 5280:127.0.0.1:5280 host`) or put a TLS reverse proxy in
+front.
+
 ## Agent skill
 
 [`skills/netsu/SKILL.md`](./skills/netsu/SKILL.md) helps agents install netsu,
