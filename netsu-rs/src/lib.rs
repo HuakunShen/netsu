@@ -20,6 +20,7 @@ pub mod server;
 pub mod stats;
 pub mod streams;
 pub mod transport;
+pub mod update;
 #[cfg(feature = "web")]
 pub mod web;
 

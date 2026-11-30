@@ -56,6 +56,56 @@ enum Cmd {
     Web(WebArgs),
     /// Open the graphical app (`netsu-desktop`), passing any arguments through.
     Desktop(DesktopArgs),
+    /// Upgrade netsu through the channel it was installed from (brew, winget, cargo,
+    /// or install.sh). Prints the command unless --yes is given.
+    Update(UpdateArgs),
+}
+
+#[derive(Parser)]
+struct UpdateArgs {
+    /// Run the upgrade command instead of only printing it.
+    #[arg(long)]
+    yes: bool,
+}
+
+fn run_update(a: UpdateArgs) -> i32 {
+    use netsu::update::{UpgradeAction, current_install_location, detect, upgrade_action};
+
+    let Some((exe, home)) = current_install_location() else {
+        eprintln!("netsu update: cannot locate the running executable");
+        return 1;
+    };
+    let channel = detect(&exe, home.as_deref());
+    println!(
+        "netsu {} (installed via {})",
+        netsu::VERSION,
+        channel.label()
+    );
+    match upgrade_action(channel) {
+        UpgradeAction::Print { command } => {
+            println!("update with:\n  {command}");
+            0
+        }
+        UpgradeAction::Run { program, args } => {
+            let shown = format!("{program} {}", args.join(" "));
+            if !a.yes {
+                println!("will run: {shown}\nrun `netsu update --yes` to proceed");
+                return 0;
+            }
+            println!("running: {shown}");
+            match std::process::Command::new(&program).args(&args).status() {
+                Ok(status) if status.success() => 0,
+                Ok(status) => {
+                    eprintln!("netsu update: `{shown}` exited with {status}");
+                    status.code().unwrap_or(1)
+                }
+                Err(error) => {
+                    eprintln!("netsu update: cannot run {program}: {error}");
+                    1
+                }
+            }
+        }
+    }
 }
 
 #[derive(Parser)]
@@ -245,6 +295,7 @@ async fn main() {
         Cmd::Server(a) => run_server(a).await,
         Cmd::Client(a) => run_client_cmd(a).await,
         Cmd::Desktop(a) => run_desktop(a),
+        Cmd::Update(a) => run_update(a),
         #[cfg(feature = "iroh")]
         Cmd::Mux(a) => mux_cli::run(a).await,
         #[cfg(feature = "tui")]

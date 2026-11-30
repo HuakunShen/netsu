@@ -485,3 +485,23 @@ fn desktop_reports_a_missing_app() {
         "{stderr}"
     );
 }
+
+#[test]
+fn update_from_a_build_tree_prints_a_manual_hint_and_runs_nothing() {
+    // A cargo test binary lives under target/, which is an unknown channel, so
+    // `netsu update` must print the release link and exit 0 without running anything.
+    let out = std::process::Command::new(bin())
+        .arg("update")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("installed via an unknown source"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("github.com/HuakunShen/netsu/releases"),
+        "{stdout}"
+    );
+}
