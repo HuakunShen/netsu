@@ -1,0 +1,31 @@
+# The netsu desktop app: a native GPUI window around the in-process control layer.
+#
+# This crate is its own workspace, like refyard's apps/desktop-gpui: a shell that links
+# the Metal/winit GUI stack must never sit in the dependency graph of the CLI crate
+# (netsu-rs), and netsu-rs's release profile is not this binary's profile. Build and
+# test from this directory.
+#
+# gpui-kit is the one GUI dependency: a meta crate that pins GPUI itself (the crates.io
+# `gpui-pre` snapshot of zed-industries/zed). Do not add the Zed-published `gpui` crate.
+[package]
+name = "netsu-desktop-gpui"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "netsu-gpui"
+path = "src/main.rs"
+
+[dependencies]
+gpui-kit = "0.7"
+# The library only: no CLI, TUI, web server or input demo. The four transports are the
+# ones the control layer offers on the Host and Run forms.
+netsu = { path = "../../netsu-rs", default-features = false, features = ["ws", "quic", "webrtc", "iroh"] }
+# netsu's controller spawns on this runtime; the app owns one multi-thread runtime and
+# bridges results to the GPUI executor over smol channels.
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+smol = "2"
