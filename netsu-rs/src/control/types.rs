@@ -133,11 +133,6 @@ impl RunSpec {
                 "parallel must be {MIN_PARALLEL} to {MAX_PARALLEL}"
             )));
         }
-        if self.port == 0 && !self.transport.is_code_addressed() {
-            return Err(ControlError::invalid_spec(
-                "port must be 1 to 65535".to_string(),
-            ));
-        }
         if let Some(value) = &self.bandwidth {
             parse_bandwidth(value).map_err(|error| {
                 ControlError::invalid_spec(format!("invalid bandwidth: {error}"))
@@ -169,11 +164,6 @@ impl HostSpec {
         if self.transport == TransportKind::Udp {
             return Err(ControlError::invalid_spec(
                 "a tcp host already serves UDP tests; host tcp instead of udp".to_string(),
-            ));
-        }
-        if self.port == 0 && !self.transport.is_code_addressed() {
-            return Err(ControlError::invalid_spec(
-                "port must be 1 to 65535".to_string(),
             ));
         }
         require_compiled(self.transport)
@@ -554,18 +544,6 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.code, ErrorCode::InvalidSpec);
         assert!(err.message.contains("tcp"));
-    }
-
-    #[test]
-    fn host_spec_rejects_port_zero_for_socket_transports() {
-        let err = HostSpec {
-            transport: TransportKind::Tcp,
-            port: 0,
-            signal_url: None,
-        }
-        .validate()
-        .unwrap_err();
-        assert_eq!(err.code, ErrorCode::InvalidSpec);
     }
 
     #[cfg(not(feature = "quic"))]
