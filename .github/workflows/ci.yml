@@ -31,6 +31,12 @@ jobs:
       - run: bun install --frozen-lockfile
       - name: Audit JavaScript dependency lockfile
         run: bun audit --audit-level=low
+      - name: Web UI checks
+        run: bun run --cwd apps/web check
+      - name: Web UI tests
+        run: bun run --cwd apps/web test
+      - name: Build the web UI
+        run: bun run build:web
       - run: bun run typecheck
         working-directory: packages/netsu
       - run: bun run test
@@ -48,8 +54,15 @@ jobs:
 
   rust:
     runs-on: ubuntu-latest
+    env:
+      # Embed the real web UI; a missing web-dist fails the build instead of
+      # shipping the placeholder page.
+      NETSU_REQUIRE_WEB_DIST: "1"
     steps:
       - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run build:web
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -109,6 +122,9 @@ jobs:
             fi
             echo "cargo test --features quic failed on attempt $attempt; retrying"
           done
+      - name: Clippy (web feature, no default features)
+        run: cargo clippy --locked --all-targets --no-default-features --features web -- -D warnings
+        working-directory: netsu-rs
       - name: Clippy (WebRTC feature)
         run: cargo clippy --locked --all-targets --features webrtc -- -D warnings
         working-directory: netsu-rs

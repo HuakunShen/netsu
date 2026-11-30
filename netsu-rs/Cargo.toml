@@ -9,7 +9,20 @@ readme = "README.md"
 keywords = ["iperf3", "network", "benchmark", "speedtest", "bandwidth"]
 categories = ["command-line-utilities", "network-programming"]
 build = "build.rs"
-exclude = ["tests/", "/target"]
+include = [
+    "Cargo.toml",
+    "Cargo.lock",
+    "README.md",
+    ".gitignore",
+    "rust-toolchain.toml",
+    "build.rs",
+    "src/**",
+    "examples/**",
+    "mux-docker/**",
+    "schema/**",
+    "scripts/**",
+    "web-dist/**",
+]
 
 [package.metadata.binstall]
 pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ target }.tar.gz"

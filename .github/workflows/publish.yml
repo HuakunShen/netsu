@@ -50,6 +50,8 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: release
+    env:
+      NETSU_REQUIRE_WEB_DIST: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -61,6 +63,8 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run build
         working-directory: packages/netsu
+      - name: Build the web UI embedded in the crate
+        run: bun run build:web
       # Gate the publish on the full suite + lints passing, mirroring the JS side.
       - run: cargo fmt --check
         working-directory: netsu-rs
@@ -91,6 +95,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     permissions:
       contents: write
+    env:
+      NETSU_REQUIRE_WEB_DIST: "1"
     strategy:
       fail-fast: false
       matrix:
@@ -107,6 +113,10 @@ jobs:
             os: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - name: Build the web UI embedded in the binary
+        run: bun run build:web
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libx11-dev libxtst-dev

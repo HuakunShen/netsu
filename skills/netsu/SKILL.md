@@ -89,3 +89,25 @@ distribution. Check firewalls, the correct reachable interface, matching ports
 and transports, and signaling/STUN connectivity before attributing a failure
 to throughput. Do not publish room codes, tickets, IP addresses, SDP, ICE
 candidates, credentials, or raw diagnostics unless the user requests it.
+
+### Web UI (`netsu web`)
+
+- **The page says "netsu web UI was not built".** Cause: the binary was built
+  without `netsu-rs/web-dist/`, so it embeds the placeholder. Check:
+  `ls netsu-rs/web-dist/index.html` (read-only). Fix: run `bun run build:web` at
+  the repository root, then rebuild `netsu`.
+- **401, or the token field after a restart.** Cause: without `--token` or
+  `NETSU_WEB_TOKEN`, every start generates a new random token, so the old link
+  stops working. Check: the first line `netsu web` printed is the only current
+  token. Fix: restart with `--token <value>` or set `NETSU_WEB_TOKEN`, then use
+  the printed link.
+- **The page is not reachable from another machine.** Cause: the default listen
+  address is `127.0.0.1:5280`, which accepts only this machine. Check: the
+  listening address in the printed URL. Fix: `--listen 0.0.0.0:5280`, or use an
+  SSH tunnel (`ssh -L 5280:127.0.0.1:5280 host`); the page is plain HTTP, so
+  read the security note in the README before exposing it.
+- **"Reconnecting…" never recovers behind a reverse proxy.** Cause: the proxy
+  buffers `text/event-stream`, so events never reach the page. Check:
+  `curl -N -H "Authorization: Bearer <token>" <url>/api/v1/events` returns
+  events as they happen, not at the end. Fix: disable response buffering for
+  `/api/v1/events` (for nginx `proxy_buffering off;`).
