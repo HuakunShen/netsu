@@ -273,17 +273,21 @@ fn apply_look(theme: ThemeSetting, glass: bool, window: &mut Window, cx: &mut Ap
     // Changing the theme resets the corner radii from the theme file, so set them after
     // every change: every control the kit draws (buttons, inputs, tabs) follows `radius`,
     // and our cards follow `radius_lg`.
-    let theme = Theme::global_mut(cx);
-    theme.radius = px(10.);
-    theme.radius_lg = px(16.);
-    if glass {
-        // The window blur shows through translucent surfaces. Text, borders and accents stay
-        // opaque so the content keeps its contrast.
-        let colors = &mut theme.colors;
-        colors.background = colors.background.opacity(0.6);
-        colors.sidebar = colors.sidebar.opacity(0.5);
-        colors.title_bar = colors.title_bar.opacity(0.5);
-    }
+    // Theme::update, not a direct write: the kit keeps a second copy of the colours in
+    // `theme.tokens`, and the window root paints from `tokens.background`. Writing only
+    // `colors` left the root opaque, so the blur never showed. The update reconciles both.
+    Theme::update(cx, |theme| {
+        theme.radius = px(10.);
+        theme.radius_lg = px(16.);
+        if glass {
+            // The window blur shows through translucent surfaces. Text, borders and accents
+            // stay opaque so the content keeps its contrast.
+            let colors = &mut theme.colors;
+            colors.background = colors.background.opacity(0.35);
+            colors.sidebar = colors.sidebar.opacity(0.3);
+            colors.title_bar = colors.title_bar.opacity(0.3);
+        }
+    });
     window.set_background_appearance(if glass {
         WindowBackgroundAppearance::Blurred
     } else {

@@ -24,7 +24,9 @@ pub fn card(title: impl Into<SharedString>, body: impl IntoElement, cx: &App) ->
         // A softer edge and a light shadow give the translucent surface its glass rim.
         .border_color(colors.border.opacity(0.6))
         .shadow_sm()
-        .bg(colors.background)
+        // Cards use the opaque popover colour at most of its strength, so text stays
+        // readable over the frosted window; the window itself stays see-through.
+        .bg(colors.popover.opacity(0.85))
         .child(
             div()
                 .px_4()
