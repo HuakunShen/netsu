@@ -6,59 +6,21 @@
 //! `open_window` wraps the content in the kit's `Root` overlay layer, so the build
 //! closure returns the content view itself, never a `Root`.
 
+mod app_state;
 mod bridge;
-// Removed when the views land (task 11).
-#[allow(dead_code)]
 mod form;
+mod present;
 mod store;
+mod views;
 
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _};
 use gpui_kit::*;
 use netsu::control::Controller;
 
+use crate::app_state::AppState;
 use crate::bridge::HostRuntime;
-use crate::store::{SessionStore, StoreEvent};
+use crate::store::SessionStore;
 
 actions!(netsu, [Quit]);
-
-/// Placeholder root view: shows what the control layer reports. Replaced by the real
-/// layout in the next task.
-struct RootView {
-    store: Entity<SessionStore>,
-    _subscription: Subscription,
-}
-
-impl RootView {
-    fn new(store: Entity<SessionStore>, cx: &mut Context<Self>) -> Self {
-        let subscription = cx.subscribe(&store, |_, _, _: &StoreEvent, cx| cx.notify());
-        Self {
-            store,
-            _subscription: subscription,
-        }
-    }
-}
-
-impl Render for RootView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let snapshot = &self.store.read(cx).snapshot;
-        let transports = snapshot
-            .transports
-            .iter()
-            .map(|kind| kind.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let colors = &cx.theme().colors;
-        v_flex()
-            .size_full()
-            .p_6()
-            .gap_2()
-            .bg(colors.background)
-            .text_color(colors.foreground)
-            .child(div().text_size(px(24.0)).child("netsu"))
-            .child(h_flex().child(format!("version {}", snapshot.version)))
-            .child(h_flex().child(format!("transports: {transports}")))
-    }
-}
 
 fn main() {
     let runtime = match HostRuntime::new() {
@@ -105,9 +67,9 @@ fn main() {
             window_min_size: Some(size(px(820.), px(560.))),
             ..Default::default()
         };
-        open_window(options, cx, |_window, cx| {
+        open_window(options, cx, |window, cx| {
             let store = cx.new(|cx| SessionStore::new(controller.clone(), &runtime, cx));
-            cx.new(|cx| RootView::new(store, cx))
+            cx.new(|cx| AppState::new(store, window, cx))
         })
         .expect("failed to open the window");
     });

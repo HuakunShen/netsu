@@ -29,3 +29,4 @@ netsu = { path = "../../netsu-rs", default-features = false, features = ["ws", "
 # bridges results to the GPUI executor over smol channels.
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 smol = "2"
+serde_json = "1"

@@ -33,8 +33,6 @@ pub struct SessionStore {
 
 impl EventEmitter<StoreEvent> for SessionStore {}
 
-// TODO(task 11): the views call these; remove this allow when they do.
-#[allow(dead_code)]
 impl SessionStore {
     pub fn new(controller: Controller, runtime: &HostRuntime, cx: &mut Context<Self>) -> Self {
         // Subscribe before reading the snapshot, so no event can fall in the gap.
