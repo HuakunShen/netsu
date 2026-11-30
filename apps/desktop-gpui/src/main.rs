@@ -9,6 +9,7 @@
 mod app_state;
 mod bridge;
 mod form;
+mod history_store;
 mod present;
 mod settings;
 mod ssh_config;
@@ -41,7 +42,7 @@ fn main() {
     let quit_controller = controller.clone();
 
     application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             init(cx);
             // Stop any hosted server and cancel any run however the app exits (Cmd+Q, the

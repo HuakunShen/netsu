@@ -8,12 +8,18 @@
 //! Controller calls are synchronous; their outcomes (the run starting, intervals, the
 //! summary) arrive afterwards as events. A rejected call is kept in `last_error`.
 
+use std::path::PathBuf;
+
 use gpui_kit::*;
-use netsu::control::{ControlError, ControlEvent, Controller, HostSpec, RunSpec, Snapshot};
+use netsu::control::{
+    ControlError, ControlEvent, Controller, HostSpec, RunRecord, RunSpec, Snapshot,
+};
 use smol::channel;
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::bridge::HostRuntime;
+use crate::history_store;
+use crate::settings;
 
 /// Capacity of the channel between the tokio forwarder and the GPUI loop. Matches the
 /// controller's own broadcast capacity.
@@ -28,6 +34,10 @@ pub struct SessionStore {
     pub snapshot: Snapshot,
     pub last_error: Option<String>,
     controller: Controller,
+    /// Every saved run, newest first: the runs from earlier launches plus this session's.
+    archive: Vec<RunRecord>,
+    /// `history.json` beside the settings file; `None` when there is no config directory.
+    history_path: Option<PathBuf>,
     _forwarder: Task<()>,
 }
 
@@ -38,6 +48,13 @@ impl SessionStore {
         // Subscribe before reading the snapshot, so no event can fall in the gap.
         let mut receiver = controller.subscribe();
         let snapshot = controller.snapshot();
+        let history_path = settings::current_settings_path()
+            .and_then(|path| path.parent().map(|dir| dir.join("history.json")));
+        let mut archive = history_path
+            .as_deref()
+            .map(history_store::load)
+            .unwrap_or_default();
+        history_store::merge(&mut archive, &snapshot.history);
 
         let (tx, rx) = channel::bounded::<Option<ControlEvent>>(FORWARD_CAPACITY);
         runtime.spawn(async move {
@@ -77,11 +94,32 @@ impl SessionStore {
             snapshot,
             last_error: None,
             controller,
+            archive,
+            history_path,
             _forwarder: forwarder,
         }
     }
 
-    fn changed(&self, cx: &mut Context<Self>) {
+    /// Every saved run, newest first.
+    pub fn history(&self) -> &[RunRecord] {
+        &self.archive
+    }
+
+    /// Adds runs that finished since the last change and saves the file when there are new
+    /// ones. A failed save is reported on stderr; the runs stay in memory for this session.
+    fn keep_history(&mut self) {
+        if !history_store::merge(&mut self.archive, &self.snapshot.history) {
+            return;
+        }
+        if let Some(path) = &self.history_path {
+            if let Err(error) = history_store::save(path, &self.archive) {
+                eprintln!("netsu-gpui: could not save history: {error}");
+            }
+        }
+    }
+
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        self.keep_history();
         cx.emit(StoreEvent::Changed);
         cx.notify();
     }

@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::status_bar::StatusBar;
@@ -30,6 +31,12 @@ use crate::{ZoomIn, ZoomOut, ZoomReset};
 const ZOOM_STEPS: [f32; 8] = [0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
 const DEFAULT_ZOOM: usize = 2;
 const BASE_REM_PX: f32 = 16.0;
+/// Sidebar width in pixels: its default, the narrowest it can be dragged (icons only), the
+/// widest, and the width below which it switches to icons only.
+const SIDEBAR_DEFAULT: f32 = 256.0;
+const SIDEBAR_MIN: f32 = 56.0;
+const SIDEBAR_MAX: f32 = 320.0;
+const SIDEBAR_COLLAPSE_BELOW: f32 = 170.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -65,6 +72,10 @@ pub struct AppState {
     zoom: usize,
     theme: ThemeSetting,
     glass: bool,
+    /// True while the sidebar is narrow enough to show icons only.
+    sidebar_collapsed: bool,
+    /// The sidebar's width in pixels, as last dragged.
+    sidebar_width: Pixels,
     /// Where the settings are saved; `None` when the platform has no config directory,
     /// in which case the choice lasts only for this run.
     settings_path: Option<PathBuf>,
@@ -104,6 +115,8 @@ impl AppState {
             zoom: DEFAULT_ZOOM,
             theme: saved.theme,
             glass: saved.glass,
+            sidebar_collapsed: false,
+            sidebar_width: px(SIDEBAR_DEFAULT),
             settings_path,
             focus,
             _subscription: subscription,
@@ -350,7 +363,13 @@ impl Render for AppState {
                 ),
         );
 
+        let collapsed = self.sidebar_collapsed;
+        let width = self.sidebar_width;
         let sidebar = Sidebar::new("nav")
+            .collapsible(true)
+            .collapsed(collapsed)
+            // Match the panel so the sidebar fills it; collapsed, the kit animates it to icon width.
+            .w(width)
             .child(
                 SidebarGroup::new("Tests").child(
                     SidebarMenu::new()
@@ -433,22 +452,57 @@ impl Render for AppState {
                 this.set_zoom(DEFAULT_ZOOM, window, cx)
             }))
             .child(title_bar)
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .items_stretch()
-                    .child(div().w(rems(16.0)).h_full().flex_none().child(sidebar))
-                    .child(
-                        div()
-                            .id("body")
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .child(content),
-                    ),
-            )
+            .child({
+                // The sidebar is a resizable panel: drag its edge to widen or narrow it. Below
+                // the collapse width it shows icons only.
+                let app = cx.entity().downgrade();
+                div().flex_1().min_h_0().child(
+                    h_resizable("shell")
+                        .on_resize(move |state, _window, cx| {
+                            let width = state
+                                .read(cx)
+                                .sizes()
+                                .first()
+                                .copied()
+                                .unwrap_or(px(SIDEBAR_DEFAULT));
+                            let collapsed = width < px(SIDEBAR_COLLAPSE_BELOW);
+                            app.update(cx, |this, cx| {
+                                if this.sidebar_collapsed != collapsed
+                                    || this.sidebar_width != width
+                                {
+                                    this.sidebar_collapsed = collapsed;
+                                    this.sidebar_width = width;
+                                    cx.notify();
+                                }
+                            })
+                            .ok();
+                        })
+                        .child(
+                            resizable_panel()
+                                .size(px(SIDEBAR_DEFAULT))
+                                .size_range(px(SIDEBAR_MIN)..px(SIDEBAR_MAX))
+                                // The icon column sits centred in the panel, on the same
+                                // colour, so a narrow sidebar leaves no gap beside it.
+                                .child(
+                                    h_flex()
+                                        .size_full()
+                                        .justify_center()
+                                        .bg(colors.sidebar)
+                                        .child(sidebar),
+                                ),
+                        )
+                        .child(
+                            resizable_panel().child(
+                                div()
+                                    .id("body")
+                                    .size_full()
+                                    .min_w_0()
+                                    .overflow_y_scroll()
+                                    .child(content),
+                            ),
+                        ),
+                )
+            })
             .child(StatusBar::new().left(left).right(right))
     }
 }
