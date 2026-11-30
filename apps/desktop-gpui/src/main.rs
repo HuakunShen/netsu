@@ -13,6 +13,7 @@ mod present;
 mod store;
 mod views;
 
+use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 use netsu::control::Controller;
 
@@ -20,7 +21,7 @@ use crate::app_state::AppState;
 use crate::bridge::HostRuntime;
 use crate::store::SessionStore;
 
-actions!(netsu, [Quit]);
+actions!(netsu, [Quit, ZoomIn, ZoomOut, ZoomReset]);
 
 fn main() {
     let runtime = match HostRuntime::new() {
@@ -55,10 +56,21 @@ fn main() {
         })
         .detach();
         cx.on_action(|_: &Quit, cx| cx.quit());
-        cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+        // `secondary` is Cmd on macOS and Ctrl on Windows and Linux.
+        cx.bind_keys([
+            KeyBinding::new("secondary-q", Quit, None),
+            KeyBinding::new("secondary-=", ZoomIn, None),
+            KeyBinding::new("secondary-shift-=", ZoomIn, None),
+            KeyBinding::new("secondary--", ZoomOut, None),
+            KeyBinding::new("secondary-0", ZoomReset, None),
+        ]);
         cx.set_menus([Menu::new("netsu").items([MenuItem::action("Quit netsu", Quit)])]);
 
-        let options = WindowOptions {
+        // The system title bar is hidden and the app draws its own (TitleBar), which
+        // also owns dragging and double-click. Linux needs client-side decorations for
+        // the same effect.
+        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+        let mut options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
                 size(px(1100.), px(760.)),
@@ -66,11 +78,15 @@ fn main() {
             ))),
             titlebar: Some(TitlebarOptions {
                 title: Some("netsu".into()),
-                ..Default::default()
+                ..TitleBar::title_bar_options()
             }),
             window_min_size: Some(size(px(820.), px(560.))),
-            ..Default::default()
+            ..TitleBar::window_options()
         };
+        #[cfg(target_os = "linux")]
+        {
+            options.window_decorations = Some(WindowDecorations::Client);
+        }
         open_window(options, cx, |window, cx| {
             let store = cx.new(|cx| SessionStore::new(controller.clone(), runtime, cx));
             cx.new(|cx| AppState::new(store, window, cx))
