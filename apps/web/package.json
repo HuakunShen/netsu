@@ -1,6 +1,10 @@
 {
   "name": "@netsu/web",
   "type": "module",
+  "imports": {
+    "#lib": "./src/lib",
+    "#lib/*": "./src/lib/*"
+  },
   "version": "0.0.0",
   "private": true,
   "description": "netsu web remote control: a static SPA embedded in `netsu web`.",
