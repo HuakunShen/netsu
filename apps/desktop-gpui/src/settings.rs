@@ -37,7 +37,12 @@ impl ThemeSetting {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The least opacity a surface can be set to: below this, text stops reading.
+pub const SURFACE_OPACITY_MIN: f32 = 0.2;
+/// The opacity surfaces start at: see-through, but readable over the frosted window.
+pub const SURFACE_OPACITY_DEFAULT: f32 = 0.6;
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub theme: ThemeSetting,
     /// Test targets the user typed or picked, newest first, without duplicates.
@@ -45,6 +50,9 @@ pub struct Settings {
     /// Frosted, see-through window background. On by default; the switch in Settings turns
     /// it off for platforms or users where the blur looks wrong.
     pub glass: bool,
+    /// How opaque the panels, cards and fields are, from `SURFACE_OPACITY_MIN` (see-through)
+    /// to 1.0 (solid). It only applies while `glass` is on.
+    pub surface_opacity: f32,
 }
 
 impl Default for Settings {
@@ -53,8 +61,14 @@ impl Default for Settings {
             theme: ThemeSetting::default(),
             recent_hosts: Vec::new(),
             glass: true,
+            surface_opacity: SURFACE_OPACITY_DEFAULT,
         }
     }
+}
+
+/// Clamps an opacity into the range the settings accept.
+pub fn clamp_surface_opacity(value: f32) -> f32 {
+    value.clamp(SURFACE_OPACITY_MIN, 1.0)
 }
 
 impl Settings {
@@ -109,10 +123,16 @@ pub fn parse(text: &str) -> Settings {
         .get("glass")
         .and_then(|glass| glass.as_bool())
         .unwrap_or(true);
+    let surface_opacity = value
+        .get("surface_opacity")
+        .and_then(|opacity| opacity.as_f64())
+        .map(|opacity| clamp_surface_opacity(opacity as f32))
+        .unwrap_or(SURFACE_OPACITY_DEFAULT);
     let mut settings = Settings {
         theme,
         recent_hosts: Vec::new(),
         glass,
+        surface_opacity,
     };
     if let Some(hosts) = value.get("recent_hosts").and_then(|hosts| hosts.as_array()) {
         // Insert oldest first so the newest entry ends up at the front, applying the
@@ -140,6 +160,7 @@ pub fn save(path: &Path, settings: &Settings) -> std::io::Result<()> {
         "theme": settings.theme.as_str(),
         "recent_hosts": settings.recent_hosts,
         "glass": settings.glass,
+        "surface_opacity": settings.surface_opacity,
     })
     .to_string();
     let temporary = path.with_extension("json.tmp");
@@ -261,12 +282,29 @@ mod tests {
             theme: ThemeSetting::Light,
             recent_hosts: vec![],
             glass: false,
+            surface_opacity: 0.4,
         };
         settings.remember_host("box.local");
         save(&path, &settings).expect("save");
         assert_eq!(load(&path), settings);
         assert_eq!(load(&dir.join("missing.json")), Settings::default());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn surface_opacity_defaults_and_stays_in_range() {
+        assert_eq!(Settings::default().surface_opacity, SURFACE_OPACITY_DEFAULT);
+        assert_eq!(parse("{}").surface_opacity, SURFACE_OPACITY_DEFAULT);
+        assert_eq!(parse(r#"{"surface_opacity":0.9}"#).surface_opacity, 0.9);
+        assert_eq!(
+            parse(r#"{"surface_opacity":0.01}"#).surface_opacity,
+            SURFACE_OPACITY_MIN
+        );
+        assert_eq!(parse(r#"{"surface_opacity":7}"#).surface_opacity, 1.0);
+        assert_eq!(
+            parse(r#"{"surface_opacity":"x"}"#).surface_opacity,
+            SURFACE_OPACITY_DEFAULT
+        );
     }
 
     #[test]

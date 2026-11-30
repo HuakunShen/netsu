@@ -14,19 +14,17 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _};
 use gpui_kit::*;
 
-/// A bordered surface with a heading row and a padded body.
+/// A titled surface for a group of controls: the kit's fill group box, with a softer edge
+/// and a light shadow for the glass look. Its colour is the popover colour, which the
+/// Settings opacity slider makes see-through over the frosted window.
 pub fn card(title: impl Into<SharedString>, body: impl IntoElement, cx: &App) -> Div {
     let colors = cx.theme().colors;
     v_flex()
         .w_full()
         .rounded(cx.theme().radius_lg)
         .border_1()
-        // A softer edge and a light shadow give the translucent surface its glass rim.
         .border_color(colors.border.opacity(0.6))
-        .shadow_sm()
-        // Cards use the opaque popover colour at most of its strength, so text stays
-        // readable over the frosted window; the window itself stays see-through.
-        .bg(colors.popover.opacity(0.85))
+        .bg(colors.popover)
         .child(
             div()
                 .px_4()

@@ -5,9 +5,13 @@
 use std::path::PathBuf;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::description_list::DescriptionList;
+use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarMenu, SidebarMenuItem};
+use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::switch::Switch;
@@ -23,7 +27,7 @@ use crate::views::history::HistoryView;
 use crate::views::host_panel::HostPanel;
 use crate::views::logo::logo;
 use crate::views::run_panel::RunPanel;
-use crate::views::{card, muted, page_header, summary_line};
+use crate::views::{card, muted, page_header};
 use crate::{ZoomIn, ZoomOut, ZoomReset};
 
 /// Zoom levels as multiples of the 16 px base rem. Every size in the app is in rems, so
@@ -72,6 +76,10 @@ pub struct AppState {
     zoom: usize,
     theme: ThemeSetting,
     glass: bool,
+    /// How opaque the surfaces are while glass is on, from 0.2 to 1.0.
+    surface_opacity: f32,
+    /// The Settings slider for `surface_opacity`, in percent.
+    opacity_slider: Entity<SliderState>,
     /// True while the sidebar is narrow enough to show icons only.
     sidebar_collapsed: bool,
     /// The sidebar's width in pixels, as last dragged.
@@ -84,6 +92,7 @@ pub struct AppState {
     focus: FocusHandle,
     _subscription: Subscription,
     _appearance: Subscription,
+    _opacity: Subscription,
 }
 
 impl AppState {
@@ -92,7 +101,13 @@ impl AppState {
         // While the setting is System, a change in the OS appearance re-applies the theme.
         let appearance = cx.observe_window_appearance(window, |this, window, cx| {
             if this.theme == ThemeSetting::System {
-                apply_look(ThemeSetting::System, this.glass, window, cx);
+                apply_look(
+                    ThemeSetting::System,
+                    this.glass,
+                    this.surface_opacity,
+                    window,
+                    cx,
+                );
             }
         });
         let focus = cx.focus_handle();
@@ -102,7 +117,27 @@ impl AppState {
             .as_deref()
             .map(settings::load)
             .unwrap_or_default();
-        apply_look(saved.theme, saved.glass, window, cx);
+        apply_look(saved.theme, saved.glass, saved.surface_opacity, window, cx);
+        // The slider works in percent. Dragging previews the change; releasing saves it.
+        let opacity_slider = cx.new(|_| {
+            SliderState::new()
+                .min(settings::SURFACE_OPACITY_MIN * 100.0)
+                .max(100.0)
+                .step(5.0)
+                .default_value(saved.surface_opacity * 100.0)
+        });
+        let opacity = cx.subscribe_in(
+            &opacity_slider,
+            window,
+            |this, _, event: &SliderEvent, window, cx| match event {
+                SliderEvent::Change(value) => {
+                    this.apply_surface_opacity(value.end() / 100.0, window, cx)
+                }
+                SliderEvent::Release(value) => {
+                    this.save_surface_opacity(value.end() / 100.0, window, cx)
+                }
+            },
+        );
         let run = cx.new(|cx| RunPanel::new(store.clone(), window, cx));
         let host = cx.new(|cx| HostPanel::new(store.clone(), window, cx));
         let history = cx.new(|cx| HistoryView::new(store.clone(), cx));
@@ -115,12 +150,15 @@ impl AppState {
             zoom: DEFAULT_ZOOM,
             theme: saved.theme,
             glass: saved.glass,
+            surface_opacity: saved.surface_opacity,
+            opacity_slider,
             sidebar_collapsed: false,
             sidebar_width: px(SIDEBAR_DEFAULT),
             settings_path,
             focus,
             _subscription: subscription,
             _appearance: appearance,
+            _opacity: opacity,
         }
     }
 
@@ -130,9 +168,28 @@ impl AppState {
         cx.notify();
     }
 
+    /// Applies a surface opacity (0.2 to 1.0) to the window without saving it: used while the
+    /// slider is dragged.
+    fn apply_surface_opacity(&mut self, value: f32, window: &mut Window, cx: &mut Context<Self>) {
+        self.surface_opacity = settings::clamp_surface_opacity(value);
+        apply_look(self.theme, self.glass, self.surface_opacity, window, cx);
+        cx.notify();
+    }
+
+    /// Applies a surface opacity and saves it, once the slider is released.
+    fn save_surface_opacity(&mut self, value: f32, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_surface_opacity(value, window, cx);
+        let opacity = self.surface_opacity;
+        if let Some(path) = &self.settings_path {
+            if let Err(error) = settings::update(path, |s| s.surface_opacity = opacity) {
+                eprintln!("netsu-gpui: could not save settings: {error}");
+            }
+        }
+    }
+
     fn set_glass(&mut self, glass: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.glass = glass;
-        apply_look(self.theme, glass, window, cx);
+        apply_look(self.theme, glass, self.surface_opacity, window, cx);
         if let Some(path) = &self.settings_path {
             if let Err(error) = settings::update(path, |s| s.glass = glass) {
                 eprintln!("netsu-gpui: could not save settings: {error}");
@@ -143,7 +200,7 @@ impl AppState {
 
     fn set_theme(&mut self, theme: ThemeSetting, window: &mut Window, cx: &mut Context<Self>) {
         self.theme = theme;
-        apply_look(theme, self.glass, window, cx);
+        apply_look(theme, self.glass, self.surface_opacity, window, cx);
         if let Some(path) = &self.settings_path {
             // A failed save keeps the choice for this run; the next start falls back.
             if let Err(error) = settings::update(path, |s| s.theme = theme) {
@@ -246,6 +303,30 @@ impl AppState {
                             .on_change(cx.listener(|this, checked: &bool, window, cx| {
                                 this.set_glass(*checked, window, cx)
                             })),
+                    )
+                    .child(
+                        muted(
+                            "Surface opacity: how see-through the panels, cards and fields are. 100% is solid.",
+                            cx,
+                        ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .items_center()
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Slider::new(&self.opacity_slider)
+                                        .horizontal()
+                                        .disabled(!self.glass),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .w(rems(3.5))
+                                    .text_right()
+                                    .child(format!("{:.0}%", self.surface_opacity * 100.0)),
+                            ),
                     ),
                 cx,
             ))
@@ -253,23 +334,41 @@ impl AppState {
                 "Text size",
                 v_flex()
                     .gap_3()
-                    .child(muted(
-                        "Cmd + and Cmd − on macOS, Ctrl + and Ctrl − elsewhere.",
-                        cx,
-                    ))
+                    .child(muted("The whole window scales together.", cx))
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .items_center()
+                            .flex_wrap()
+                            .child(shortcut("secondary-=", "Zoom in", cx))
+                            .child(shortcut("secondary--", "Zoom out", cx))
+                            .child(shortcut("secondary-0", "Reset", cx)),
+                    )
                     .child(zoom),
                 cx,
             ))
             .child(card(
                 "About",
-                v_flex()
-                    .gap_2()
-                    .child(summary_line("Version", &version, cx))
-                    .child(summary_line("Settings file", &location, cx)),
+                DescriptionList::horizontal()
+                    .label_width(px(160.))
+                    .item("Version", version.to_string(), 1)
+                    .item("Settings file", location.to_string(), 1),
                 cx,
             ))
             .into_any_element()
     }
+}
+
+/// A keyboard shortcut as a key cap with its meaning beside it. `keys` uses GPUI keystroke
+/// syntax, where `secondary` is Cmd on macOS and Ctrl elsewhere.
+fn shortcut(keys: &str, label: &str, cx: &App) -> Div {
+    h_flex()
+        .gap_1p5()
+        .items_center()
+        .child(Kbd::new(
+            Keystroke::parse(keys).expect("shortcut uses valid keystroke syntax"),
+        ))
+        .child(muted(label.to_string(), cx))
 }
 
 /// Applies the theme choice and the glass setting to the window. `System` reads the OS
@@ -277,7 +376,13 @@ impl AppState {
 ///
 /// Every step runs on each call, because `Theme::change` reloads the colours from the
 /// theme file; the glass tint is therefore applied fresh each time and never stacks.
-fn apply_look(theme: ThemeSetting, glass: bool, window: &mut Window, cx: &mut App) {
+fn apply_look(
+    theme: ThemeSetting,
+    glass: bool,
+    surface_opacity: f32,
+    window: &mut Window,
+    cx: &mut App,
+) {
     match theme {
         ThemeSetting::System => Theme::sync_system_appearance(Some(window), cx),
         ThemeSetting::Light => Theme::change(ThemeMode::Light, Some(window), cx),
@@ -293,12 +398,29 @@ fn apply_look(theme: ThemeSetting, glass: bool, window: &mut Window, cx: &mut Ap
         theme.radius = px(10.);
         theme.radius_lg = px(16.);
         if glass {
-            // The window blur shows through translucent surfaces. Text, borders and accents
-            // stay opaque so the content keeps its contrast.
+            // The window itself is clear, so the blur is the backdrop. Every panel, card, field
+            // and the sidebar is translucent at the Settings opacity: gpui only lets the blur
+            // show through a translucent layer when nothing translucent sits behind it, so the
+            // window stays clear. Text, borders and accents stay opaque.
             let colors = &mut theme.colors;
-            colors.background = colors.background.opacity(0.35);
-            colors.sidebar = colors.sidebar.opacity(0.3);
-            colors.title_bar = colors.title_bar.opacity(0.3);
+            colors.background = colors.background.opacity(0.0);
+            colors.sidebar = colors.sidebar.opacity(surface_opacity);
+            colors.title_bar = colors.title_bar.opacity(surface_opacity);
+            colors.popover = colors.popover.opacity(surface_opacity);
+            colors.group_box = colors.group_box.opacity(surface_opacity);
+            colors.input = colors.input.opacity(surface_opacity);
+            colors.secondary = colors.secondary.opacity(surface_opacity);
+            colors.list = colors.list.opacity(surface_opacity);
+            // The kit paints from these semantic tokens, not from `colors`, so mirror the
+            // tinted values into them (the sidebar, for one, did not follow).
+            theme.tokens.background = theme.colors.background.into();
+            theme.tokens.sidebar = theme.colors.sidebar.into();
+            theme.tokens.title_bar = theme.colors.title_bar.into();
+            theme.tokens.popover = theme.colors.popover.into();
+            theme.tokens.group_box = theme.colors.group_box.into();
+            theme.tokens.input = theme.colors.input.into();
+            theme.tokens.secondary = theme.colors.secondary.into();
+            theme.tokens.list = theme.colors.list.into();
         }
     });
     window.set_background_appearance(if glass {
@@ -395,24 +517,11 @@ impl Render for AppState {
         if let Some(message) = error {
             let store = self.store.clone();
             content = content.child(
-                h_flex()
-                    .justify_between()
-                    .items_center()
-                    .gap_3()
-                    .p_3()
-                    .rounded(rems(0.5))
-                    .border_1()
-                    .border_color(colors.danger.opacity(0.4))
-                    .bg(colors.danger.opacity(0.1))
-                    .child(div().text_color(colors.danger).child(message))
-                    .child(
-                        Button::new("dismiss-error")
-                            .label("Dismiss")
-                            .ghost()
-                            .on_click(move |_, _, cx| {
-                                store.update(cx, |store, cx| store.dismiss_error(cx))
-                            }),
-                    ),
+                Alert::error("store-error", message)
+                    .title("Something went wrong")
+                    .on_close(move |_, _, cx| {
+                        store.update(cx, |store, cx| store.dismiss_error(cx))
+                    }),
             );
         }
         content = content.child(match self.page {
