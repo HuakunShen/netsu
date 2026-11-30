@@ -1,0 +1,11 @@
+{
+  "bandwidth": "5M",
+  "duration_secs": 10,
+  "len": "128K",
+  "parallel": 2,
+  "port": 5201,
+  "reverse": true,
+  "signal_url": null,
+  "target": "10.0.0.2",
+  "transport": "udp"
+}
