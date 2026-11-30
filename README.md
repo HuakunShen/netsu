@@ -63,6 +63,14 @@ On a network you do not control, keep the default loopback address and use an
 SSH tunnel (`ssh -L 5280:127.0.0.1:5280 host`) or put a TLS reverse proxy in
 front.
 
+## Desktop app
+
+[`apps/desktop-gpui`](./apps/desktop-gpui/README.md) is a native macOS window for
+the same control layer: run a test with a live chart, host a test and copy the
+client command, and review the history. Build and run it from that directory with
+`cargo run --release`. It is a separate cargo workspace and is not part of the
+root `bun` workspace.
+
 ## Agent skill
 
 [`skills/netsu/SKILL.md`](./skills/netsu/SKILL.md) helps agents install netsu,

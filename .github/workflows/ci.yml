@@ -183,3 +183,38 @@ jobs:
               throw new Error(`lost_percent ${end.sum.lost_percent} >= 10`);
             }
           '
+
+  # The desktop app is its own cargo workspace (apps/desktop-gpui) that links
+  # the control layer. It needs macOS for GPUI, so it only runs when its own
+  # sources or the control module it links changed.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      desktop: ${{ steps.filter.outputs.desktop }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            desktop:
+              - 'apps/desktop-gpui/**'
+              - 'netsu-rs/src/control/**'
+
+  desktop-gpui:
+    name: Desktop app (GPUI)
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop-gpui
+      - run: cargo test --locked
+        working-directory: apps/desktop-gpui
+      - run: cargo clippy --locked --all-targets -- -D warnings
+        working-directory: apps/desktop-gpui
