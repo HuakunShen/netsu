@@ -71,12 +71,6 @@ RENDEZKEY_TOKEN="local-signal-test-token" \
 
 shutdown_worker
 
-while IFS= read -r sentinel; do
-  [[ -z "$sentinel" ]] && continue
-  if grep -Fq "$sentinel" "$worker_log"; then
-    echo "sensitive signaling fixture leaked into workerd logs" >&2
-    exit 1
-  fi
-done <"$sentinels"
+bash "$app_dir/scripts/check-signal-redaction.sh" "$sentinels" "$worker_log"
 
 echo "wrangler/workerd signaling smoke passed with redaction scan"

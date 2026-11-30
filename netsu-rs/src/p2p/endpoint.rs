@@ -4,11 +4,21 @@
 //! `transport::iroh` map iroh stream errors into `NetsuError`.
 
 use anyhow::Context;
+use data_encoding::BASE32_NOPAD;
 use iroh::{
     Endpoint, EndpointAddr,
     endpoint::{Connection, QuicTransportConfig, presets},
 };
-use iroh_tickets::endpoint::EndpointTicket;
+use serde::{Deserialize, Serialize};
+
+const ENDPOINT_TICKET_PREFIX: &str = "endpoint";
+
+// Keep the discriminant and the positional EndpointAddr fields used by
+// the Iroh v1 EndpointTicket postcard format.
+#[derive(Serialize, Deserialize)]
+enum EndpointTicket {
+    V1(EndpointAddr),
+}
 
 /// QUIC transport config. `send_fairness(true)` round-robins equal-priority
 /// streams instead of draining them in open order — the fair default for a
@@ -47,16 +57,26 @@ pub async fn bind_listener(
 
 /// Encode an endpoint address as a shareable `EndpointTicket` string.
 pub fn ticket_for(addr: EndpointAddr) -> String {
-    EndpointTicket::new(addr).to_string()
+    let bytes = postcard::to_allocvec(&EndpointTicket::V1(addr))
+        .expect("serializing an iroh endpoint ticket into a Vec succeeds");
+    let mut ticket = ENDPOINT_TICKET_PREFIX.to_owned();
+    BASE32_NOPAD.encode_append(&bytes, &mut ticket);
+    ticket.make_ascii_lowercase();
+    ticket
 }
 
 /// Parse a peer `EndpointTicket` string into an address to dial.
 pub fn parse_ticket(s: &str) -> anyhow::Result<EndpointAddr> {
-    let ticket: EndpointTicket = s
+    let encoded = s
         .trim()
-        .parse()
-        .context("parse endpoint ticket from --peer")?;
-    Ok(ticket.into())
+        .strip_prefix(ENDPOINT_TICKET_PREFIX)
+        .context("expected an endpoint ticket from --peer")?;
+    let bytes = BASE32_NOPAD
+        .decode(encoded.to_ascii_uppercase().as_bytes())
+        .context("decode endpoint ticket from --peer")?;
+    let EndpointTicket::V1(addr) =
+        postcard::from_bytes(&bytes).context("parse endpoint ticket from --peer")?;
+    Ok(addr)
 }
 
 /// Bind a listener and return it together with a dialable ticket string. For a
@@ -151,6 +171,23 @@ impl LocalPair {
 mod tests {
     use super::*;
     use crate::p2p::THROUGHPUT_ALPN;
+
+    #[test]
+    fn endpoint_tickets_match_iroh_v1_wire_format() {
+        let addr = EndpointAddr::new(
+            "ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6"
+                .parse()
+                .unwrap(),
+        )
+        .with_relay_url("http://derp.me./".parse().unwrap())
+        .with_ip_addr("127.0.0.1:1024".parse().unwrap());
+        let ticket = concat!(
+            "endpointacxfr74igmsbvsbnn73wcecg5vt3kbzncqwfrdiampuufwnhkublmaqac",
+            "buhi5dqhixs6zdfojyc43lffyxqcad7aaaadaai"
+        );
+        assert_eq!(ticket_for(addr.clone()), ticket);
+        assert_eq!(parse_ticket(ticket).unwrap(), addr);
+    }
 
     #[tokio::test]
     async fn local_pair_connects_and_exchanges_a_bidi_message() {

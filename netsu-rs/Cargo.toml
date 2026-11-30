@@ -1,6 +1,6 @@
 [package]
 name = "netsu"
-version = "0.2.7"
+version = "0.2.8"
 edition = "2024"
 license = "MIT"
 description = "iperf3-compatible network speed test — library and CLI"
@@ -9,6 +9,15 @@ readme = "README.md"
 keywords = ["iperf3", "network", "benchmark", "speedtest", "bandwidth"]
 categories = ["command-line-utilities", "network-programming"]
 exclude = ["tests/", "/target"]
+
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ target }.tar.gz"
+pkg-fmt = "tgz"
+bin-dir = "{ name }-{ target }/{ bin }{ binary-ext }"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ target }.zip"
+pkg-fmt = "zip"
 
 [lib]
 name = "netsu"
@@ -28,15 +37,15 @@ quic = [
   "dep:quinn", "dep:rustls", "dep:rcgen", "dep:sha2",
 ]
 webrtc = [
-  "dep:webrtc", "dep:tokio-tungstenite", "dep:futures-util", "dep:base64",
-  "dep:secrecy", "dep:url", "dep:webrtc-sctp", "dep:reqwest", "dep:rustls",
+  "dep:webrtc", "dep:rtc", "dep:tokio-tungstenite", "dep:futures-util", "dep:base64",
+  "dep:secrecy", "dep:url", "dep:reqwest", "dep:rustls",
   "dep:bytes",
 ]
 # iroh: the iroh/QUIC transport + (later) the mux lab + rendez-key. Deps are
 # added to this list as each phase introduces them.
 iroh = [
-  "dep:iroh", "dep:iroh-tickets", "dep:reqwest", "dep:rustls",
-  "dep:bytes", "dep:rand_chacha", "dep:uuid", "dep:postcard", "dep:hdrhistogram", "dep:humantime",
+  "dep:iroh", "dep:data-encoding", "dep:reqwest", "dep:rustls",
+  "dep:bytes", "dep:rand_chacha", "dep:uuid", "dep:postcard", "dep:hdrhistogram", "dep:fundu",
   "dep:schemars", "dep:sysinfo",
 ]
 # TUI launcher + live dashboard. Independent of iroh; its iroh/mux screens are
@@ -52,7 +61,7 @@ tokio-tungstenite = { version = "0.24", optional = true, features = ["rustls-tls
 futures-util = { version = "0.3", optional = true }
 if-addrs = "0.14"
 iroh = { version = "=1.0.2", optional = true }
-iroh-tickets = { version = "=1.0.0", optional = true }
+data-encoding = { version = "2.11", optional = true }
 # Share Iroh's provider-neutral reqwest TLS stack. Netsu installs rustls-ring
 # at each HTTP/WSS entry point; letting reqwest also select aws-lc-rs makes
 # all-feature builds ambiguous and panics when WebRTC opens WSS signaling.
@@ -61,9 +70,9 @@ reqwest = { version = "0.13", optional = true, default-features = false, feature
 bytes = { version = "1", optional = true }
 rand_chacha = { version = "0.3", optional = true }
 uuid = { version = "1", optional = true, features = ["v4", "serde"] }
-postcard = { version = "1", optional = true, features = ["alloc"] }
+postcard = { version = "1", optional = true, default-features = false, features = ["use-std"] }
 hdrhistogram = { version = "7", optional = true }
-humantime = { version = "2", optional = true }
+fundu = { version = "2.1.1", optional = true, default-features = false, features = ["custom"] }
 schemars = { version = "1", optional = true }
 sysinfo = { version = "0.37", optional = true }
 ratatui = { version = "0.30", optional = true }
@@ -77,14 +86,13 @@ rand = "0.8"
 async-trait = "0.1"
 socket2 = { version = "0.5", features = ["all"] }
 quinn = { version = "=0.11.11", optional = true, default-features = false, features = ["runtime-tokio", "rustls-ring"] }
-rustls = { version = "=0.23.42", optional = true, default-features = false, features = ["ring", "std"] }
+rustls = { version = "=0.23.46", optional = true, default-features = false, features = ["ring", "std"] }
 rcgen = { version = "0.14", optional = true, default-features = false, features = ["crypto", "ring"] }
 sha2 = { version = "0.10", optional = true }
-webrtc = { version = "=0.17.1", optional = true }
-# webrtc 0.17.1 declares a caret dependency on this crate, but 0.17.2 added a
-# required Config field without a matching webrtc 0.17.1 update. Keep the pair
-# exact so a fresh lockfile remains buildable.
-webrtc-sctp = { version = "=0.17.1", optional = true }
+webrtc = { version = "=0.21.2", optional = true }
+# Same release as the `rtc` core that webrtc already resolves. Named directly
+# only to reach `MulticastDnsMode`, which webrtc does not re-export.
+rtc = { version = "=0.21.2", optional = true, default-features = false }
 base64 = { version = "0.22", optional = true }
 secrecy = { version = "0.10", optional = true, features = ["serde"] }
 url = { version = "2", optional = true }

@@ -3,6 +3,55 @@
 An iperf3-compatible network speed test, in two implementations that speak the
 same wire protocol and interoperate with the official `iperf3` binary.
 
+## Install the Rust CLI
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/HuakunShen/netsu/main/install.sh | sh
+cargo install netsu --locked     # build from crates.io
+cargo binstall netsu             # prebuilt binary; requires cargo-binstall
+brew install HuakunShen/tap/netsu
+```
+
+The curl installer downloads the latest stable release for macOS or GNU/Linux
+and verifies the archive's SHA-256 checksum. It installs to `~/.local/bin`
+without sudo; add that directory to your `PATH` if needed. Run the same command
+again to update. It refuses to replace a binary it did not install or one
+modified outside the installer. You can inspect [`install.sh`](./install.sh)
+before running it; the checksum detects download corruption but is not a
+publisher signature.
+If a forced termination leaves an installer lock, confirm no installer is
+running, remove the empty `~/.local/bin/.netsu-installer.lock` directory with
+`rmdir`, and rerun the installer to recover the interrupted update.
+
+The Homebrew command requires the formula to be published to the tap. The
+checked-in
+[`packaging/homebrew/Formula/netsu.rb`](./packaging/homebrew/Formula/netsu.rb)
+is ready for v0.2.7. For subsequent stable releases, the release workflow
+generates `netsu.rb` from the four Unix release archives and attaches it to the
+GitHub Release. The tap owner must copy that asset to
+`HuakunShen/homebrew-tap` as `Formula/netsu.rb` and publish the tap update.
+The workflow does not push to the tap.
+
+Prebuilt binaries include the default features, including WebRTC and the TUI.
+They target macOS and GNU/Linux on arm64/x86_64, plus Windows x86_64 for
+`cargo-binstall`. Linux binaries require a compatible glibc (v0.2.7 requires
+glibc 2.39) and X11/XTest runtime libraries (`libx11-6` and `libxtst6` on
+Debian/Ubuntu). On an older Linux system, use `cargo install netsu --locked` to
+build locally instead. See the
+[Rust README](./netsu-rs/README.md#install) for custom feature builds.
+On Debian/Ubuntu, default-feature source builds also need a C toolchain and
+`libx11-dev` and `libxtst-dev`.
+
+## Agent skill
+
+[`skills/netsu/SKILL.md`](./skills/netsu/SKILL.md) helps agents install netsu,
+select a transport, and run and interpret two-host tests. Once this change is
+published, install it with:
+
+```sh
+npx skills add HuakunShen/netsu --skill netsu
+```
+
 ## Layout
 
 - [`packages/netsu`](./packages/netsu) — the **TypeScript** package (library +
@@ -55,9 +104,11 @@ cargo run --manifest-path netsu-rs/Cargo.toml \
 ```
 
 The WebRTC form defaults to the public netsu signaling endpoint and Cloudflare
-STUN. Set `NETSU_SIGNAL_URL` and comma-separated `NETSU_STUN_URLS` to change
-them; the fields remain editable in the TUI. No TURN credentials or relay path
-are used.
+STUN. The CLI also defaults to Cloudflare STUN but still requires `--signal-url`.
+Set `NETSU_SIGNAL_URL` for the TUI or comma-separated `NETSU_STUN_URLS` for
+either interface to override the defaults; `--no-stun` or an empty
+`NETSU_STUN_URLS` disables STUN. The STUN service sees each peer's network
+address. Benchmark data stays on the peer-to-peer connection.
 
 For a local WebRTC test, start the real Wrangler/workerd signaling service,
 then run the server and client in separate terminals:
@@ -66,10 +117,10 @@ then run the server and client in separate terminals:
 ./scripts/dev-webrtc-signal.sh
 
 cargo run --manifest-path netsu-rs/Cargo.toml --features webrtc -- \
-  server --webrtc --signal-url http://127.0.0.1:18787/v1/signal
+  server --webrtc --no-stun --signal-url http://127.0.0.1:18787/v1/signal
 # Copy the printed code.
 cargo run --manifest-path netsu-rs/Cargo.toml --features webrtc -- \
-  client <ROOM_CODE> --webrtc \
+  client <ROOM_CODE> --webrtc --no-stun \
   --signal-url http://127.0.0.1:18787/v1/signal -t 10 -P 4
 ```
 

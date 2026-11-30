@@ -8,7 +8,7 @@ use clap::{Args, Subcommand, ValueEnum};
 
 use netsu::mux::config::{
     FileMode, PriorityChangeConfig, PriorityConfig, RunConfig, ScenarioName, StreamSpec,
-    WorkloadKind,
+    WorkloadKind, parse_duration,
 };
 use netsu::mux::protocol::MUX_ALPN;
 use netsu::mux::runner::MuxOutcome;
@@ -105,7 +105,7 @@ enum FileModeArg {
 }
 
 fn parse_dur(s: &str) -> Result<Duration, String> {
-    humantime::parse_duration(s).map_err(|e| e.to_string())
+    parse_duration(s).map_err(|e| e.to_string())
 }
 
 #[derive(Args)]

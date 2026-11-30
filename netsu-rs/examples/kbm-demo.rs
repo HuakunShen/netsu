@@ -73,7 +73,7 @@ struct ControllerArgs {
 }
 
 fn parse_dur(s: &str) -> Result<Duration, String> {
-    humantime::parse_duration(s).map_err(|e| e.to_string())
+    netsu::mux::config::parse_duration(s).map_err(|e| e.to_string())
 }
 
 #[tokio::main]

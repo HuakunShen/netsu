@@ -700,6 +700,9 @@ struct SessionShared {
 }
 
 impl SessionShared {
+    // Rust 1.100 deprecates fetch_update in favor of try_update, but the
+    // former also supports older stable toolchains used by source installs.
+    #[allow(deprecated)]
     fn try_claim_stream(&self) -> bool {
         self.awaiting.load(Ordering::Acquire)
             && self

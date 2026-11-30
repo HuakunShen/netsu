@@ -16,6 +16,9 @@
 
 use std::time::{Duration, Instant};
 
+#[cfg(feature = "webrtc")]
+use super::{DEFAULT_STUN_URL, parse_stun_urls, webrtc_stun_args};
+
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -60,23 +63,10 @@ const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "�
 #[cfg(feature = "webrtc")]
 const DEFAULT_SIGNAL_URL: &str = "https://rendez-key.xc.huakun.tech/v1/signal";
 #[cfg(feature = "webrtc")]
-const DEFAULT_STUN_URLS: &str = "stun:stun.cloudflare.com:3478";
-
-#[cfg(feature = "webrtc")]
 fn webrtc_defaults_with(lookup: impl Fn(&str) -> Option<String>) -> (String, String) {
     let signal_url = lookup("NETSU_SIGNAL_URL").unwrap_or_else(|| DEFAULT_SIGNAL_URL.to_string());
-    let stun_urls = lookup("NETSU_STUN_URLS").unwrap_or_else(|| DEFAULT_STUN_URLS.to_string());
+    let stun_urls = lookup("NETSU_STUN_URLS").unwrap_or_else(|| DEFAULT_STUN_URL.to_string());
     (signal_url, stun_urls)
-}
-
-#[cfg(feature = "webrtc")]
-fn parse_stun_urls_field(value: &str) -> Vec<String> {
-    value
-        .split(',')
-        .map(str::trim)
-        .filter(|url| !url.is_empty())
-        .map(str::to_owned)
-        .collect()
 }
 
 /// Which activity a home-menu row launches.
@@ -1876,11 +1866,7 @@ fn cli_hint(
             #[cfg(feature = "webrtc")]
             {
                 if let Some(options) = &config.webrtc {
-                    let stun = options
-                        .stun_urls
-                        .iter()
-                        .map(|url| format!(" --stun {}", shell_arg(url)))
-                        .collect::<String>();
+                    let stun = webrtc_stun_args(&options.stun_urls);
                     return format!(
                         "netsu client {target} --webrtc --signal-url {}{stun} -t {dur}{r}",
                         shell_arg(options.signal_url.as_str())
@@ -1956,7 +1942,7 @@ fn build_tui_webrtc_options(
 ) -> Result<netsu::transport::webrtc::WebRtcOptions, String> {
     netsu::transport::webrtc::WebRtcOptions::new(
         signal_url.trim(),
-        parse_stun_urls_field(stun_urls),
+        parse_stun_urls(stun_urls),
         false,
     )
     .map_err(|error| error.to_string())
@@ -2861,7 +2847,7 @@ mod tests {
     #[test]
     fn stun_field_splits_trims_and_drops_empty_values() {
         assert_eq!(
-            parse_stun_urls_field(" stun:a.example:3478, ,stun:b.example:53 "),
+            parse_stun_urls(" stun:a.example:3478, ,stun:b.example:53 "),
             vec!["stun:a.example:3478", "stun:b.example:53"]
         );
     }
@@ -2952,6 +2938,17 @@ mod tests {
         assert!(hint.contains("--stun stun:a.example:3478"));
         assert!(hint.contains("--stun stun:b.example:53"));
         assert!(!hint.to_ascii_lowercase().contains("turn:"));
+    }
+
+    #[cfg(feature = "webrtc")]
+    #[test]
+    fn webrtc_cli_hint_preserves_disabled_stun() {
+        let config = CrossTransportConfig {
+            webrtc: Some(build_tui_webrtc_options("https://signal.example/v1/signal", "").unwrap()),
+        };
+        let hint = cli_hint("webrtc", "ROOM-123", 0, 5, false, &config);
+        assert!(hint.starts_with("netsu client "));
+        assert!(hint.contains(" --no-stun"));
     }
 
     #[cfg(feature = "quic")]

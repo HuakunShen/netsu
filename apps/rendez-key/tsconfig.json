@@ -10,7 +10,7 @@
     "noFallthroughCasesInSwitch": true,
     "resolveJsonModule": true,
     "skipLibCheck": true,
-    "types": ["@cloudflare/vitest-pool-workers/types", "node"]
+    "types": ["@cloudflare/vitest-plugin/types", "node"]
   },
   "include": [
     "src/**/*.ts",

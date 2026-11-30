@@ -20,14 +20,37 @@ share the wire-protocol spec in [`../PROTOCOL.md`](../PROTOCOL.md).
 ## Install
 
 ```sh
+curl -fsSL https://raw.githubusercontent.com/HuakunShen/netsu/main/install.sh | sh
+cargo install netsu --locked                                   # default: every optional feature
 cargo binstall netsu                                           # prebuilt default-feature binary
-cargo install netsu                                             # default: every optional feature
+brew install HuakunShen/tap/netsu                              # after formula is published to tap
 cargo install netsu --no-default-features                      # lean TCP/UDP core (~1 MB binary)
 cargo install netsu --no-default-features --features quic       # native QUIC only
 cargo install netsu --no-default-features --features webrtc     # WebRTC only
 cargo install netsu --no-default-features --features iroh,tui   # iroh + TUI
 cargo install netsu --no-default-features --features all        # every optional feature
 ```
+
+The curl installer installs the latest stable release to `~/.local/bin` without
+sudo; rerun it to update and add that directory to `PATH` if needed. It verifies
+the archive checksum and refuses to overwrite binaries it does not manage.
+See the [installer source](https://github.com/HuakunShen/netsu/blob/main/install.sh)
+before running it; a checksum from the release is not a publisher signature.
+If a forcibly terminated installer leaves a lock, first confirm that no
+installer is running, then use `rmdir ~/.local/bin/.netsu-installer.lock` and
+rerun it to recover the interrupted update.
+
+Install [cargo-binstall](https://github.com/cargo-bins/cargo-binstall) first.
+Prebuilt archives cover macOS and GNU/Linux on
+arm64/x86_64, and Windows x86_64. Linux binaries require a compatible glibc
+(v0.2.7 requires glibc 2.39) and X11/XTest runtime libraries (`libx11-6` and
+`libxtst6` on Debian/Ubuntu). On older Linux, build locally with
+`cargo install netsu --locked` instead.
+On Debian/Ubuntu, install a C toolchain, `libx11-dev`, and `libxtst-dev` for
+the default-feature source build.
+Homebrew installation requires the formula in the public tap; see the
+[repository installation notes](https://github.com/HuakunShen/netsu#install-the-rust-cli)
+for its publishing status.
 
 The default build enables every optional transport and UI. Use
 `--no-default-features` for the smallest possible iperf3-compatible TCP+UDP
@@ -154,21 +177,22 @@ benchmark payloads never traverse the Worker.
 
 # terminal 2: creates a 10-minute room and prints its code
 cd netsu-rs
-cargo run --features webrtc -- server --webrtc \
+cargo run --features webrtc -- server --webrtc --no-stun \
   --signal-url http://127.0.0.1:18787/v1/signal
 
 # terminal 3: upload, reverse with -R, or use -P for parallel channels
 cd netsu-rs
-cargo run --features webrtc -- client <ROOM_CODE> --webrtc \
+cargo run --features webrtc -- client <ROOM_CODE> --webrtc --no-stun \
   --signal-url http://127.0.0.1:18787/v1/signal -t 10 -P 4
 ```
 
-No external ICE server is used by default, which is enough for local/LAN and
-container tests. For a manual Internet smoke you may opt into Google's public
-STUN service on both commands with
-`--stun stun:stun.l.google.com:19302`. It is an external service: netsu makes
-no availability, privacy, quota, or cost guarantee, and automated tests never
-contact it.
+The CLI and TUI default to `stun:stun.cloudflare.com:3478` for NAT discovery.
+The STUN service learns each peer's network address. Test payloads stay on the
+peer-to-peer connection. Override STUN with repeated `--stun` flags or a
+comma-separated `NETSU_STUN_URLS`. Use `--no-stun` or an empty `NETSU_STUN_URLS`
+for offline and local tests. The library uses the STUN URLs its caller supplies.
+External services have no guaranteed availability, privacy, quota, or cost;
+automated tests explicitly disable the public server.
 
 Before a release, use the repository's
 [two-network public smoke procedure](../docs/release/webrtc-public-smoke.md) to

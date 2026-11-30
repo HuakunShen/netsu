@@ -190,7 +190,7 @@ impl StreamSpec {
                 "chunk" => chunk = Some(req(val, key)?.parse().context("chunk must be bytes")?),
                 "deadline" => {
                     deadline = Some(
-                        humantime::parse_duration(req(val, key)?)
+                        parse_duration(req(val, key)?)
                             .context("deadline must be a duration, e.g. 100ms")?,
                     )
                 }
@@ -242,6 +242,78 @@ impl StreamSpec {
             count,
         })
     }
+}
+
+/// Parse the duration syntax shared by mux flags and custom stream deadlines.
+pub fn parse_duration(input: &str) -> anyhow::Result<Duration> {
+    use fundu::{CustomDurationParser, CustomTimeUnit, Multiplier, TimeUnit::*};
+
+    static PARSER: std::sync::LazyLock<CustomDurationParser<'static>> =
+        std::sync::LazyLock::new(|| {
+            CustomDurationParser::builder()
+                .time_units(&[
+                    CustomTimeUnit::with_default(NanoSecond, &["nanos", "nsec", "ns"]),
+                    CustomTimeUnit::with_default(MicroSecond, &["usec", "us", "µs"]),
+                    CustomTimeUnit::with_default(MilliSecond, &["millis", "msec", "ms"]),
+                    CustomTimeUnit::with_default(
+                        Second,
+                        &["seconds", "second", "secs", "sec", "s"],
+                    ),
+                    CustomTimeUnit::with_default(
+                        Minute,
+                        &["minutes", "minute", "min", "mins", "m"],
+                    ),
+                    CustomTimeUnit::with_default(Hour, &["hours", "hour", "hr", "hrs", "h"]),
+                    CustomTimeUnit::with_default(Day, &["days", "day", "d"]),
+                    CustomTimeUnit::with_default(Week, &["weeks", "week", "wk", "wks", "w"]),
+                    CustomTimeUnit::new(
+                        Second,
+                        &["months", "month", "M"],
+                        Some(Multiplier(2_630_016, 0)),
+                    ),
+                    CustomTimeUnit::new(
+                        Second,
+                        &["years", "year", "yr", "yrs", "y"],
+                        Some(Multiplier(31_557_600, 0)),
+                    ),
+                ])
+                .disable_exponent()
+                .disable_infinity()
+                .build()
+        });
+
+    if input == "0" {
+        return Ok(Duration::ZERO);
+    }
+
+    // Parse each term separately so a missing unit or a saturated sum is an error.
+    let mut rest = input.trim();
+    let mut total = Duration::ZERO;
+    ensure!(!rest.is_empty(), "duration is empty");
+    while !rest.is_empty() {
+        ensure!(
+            rest.starts_with(|ch: char| ch.is_ascii_digit()),
+            "expected a duration number"
+        );
+        let is_unit_char = |ch: char| ch.is_ascii_alphabetic() || ch == 'µ';
+        let unit_start = rest
+            .find(is_unit_char)
+            .context("expected a duration unit")?;
+        let unit_end = rest[unit_start..]
+            .find(|ch| !is_unit_char(ch))
+            .map_or(rest.len(), |end| unit_start + end);
+        let term: String = rest[..unit_end]
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .collect();
+        let duration = Duration::try_from(PARSER.parse(&term)?)?;
+        ensure!(duration != Duration::MAX, "duration is too large");
+        total = total
+            .checked_add(duration)
+            .context("duration is too large")?;
+        rest = rest[unit_end..].trim_start();
+    }
+    Ok(total)
 }
 
 fn req<'a>(val: Option<&'a str>, key: &str) -> anyhow::Result<&'a str> {
@@ -600,6 +672,25 @@ mod tests {
         assert!(StreamSpec::parse("prio=1").is_err()); // no pacing
         assert!(StreamSpec::parse("prio=1,rate=5mbps,saturating").is_err()); // both
         assert!(StreamSpec::parse("prio=1,rate=-3mbps").is_err()); // negative rate
+    }
+
+    #[test]
+    fn custom_stream_preserves_duration_syntax_and_rejects_overflow() {
+        for (input, expected) in [
+            ("0", Duration::ZERO),
+            ("1.25s 4µs3ns", Duration::new(1, 250_004_003)),
+            ("1hour 2 mins", Duration::from_secs(3_720)),
+            ("1M", Duration::from_secs(2_630_016)),
+        ] {
+            let spec = StreamSpec::parse(&format!("prio=30,hz=125,deadline={input}")).unwrap();
+            assert_eq!(spec.deadline, Some(expected), "{input}");
+        }
+        for input in ["1s 2", "1e3s", "-1ms", "18446744073709551615s 1000000000ns"] {
+            assert!(
+                StreamSpec::parse(&format!("prio=30,hz=125,deadline={input}")).is_err(),
+                "{input}"
+            );
+        }
     }
 
     #[test]

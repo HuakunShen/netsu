@@ -23,6 +23,19 @@ use netsu::format::{format_bits, format_bytes, interval_line, parse_bandwidth, p
 use netsu::server::{ServerOptions, start_server};
 use netsu::stats::IntervalReport;
 
+#[cfg(feature = "webrtc")]
+const DEFAULT_STUN_URL: &str = "stun:stun.cloudflare.com:3478";
+
+#[cfg(feature = "webrtc")]
+fn parse_stun_urls(value: &str) -> Vec<String> {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 #[derive(Parser)]
 #[command(
     name = "netsu",
@@ -68,9 +81,12 @@ struct ServerArgs {
     /// WebRTC only: HTTP(S) signaling service base URL.
     #[arg(long)]
     signal_url: Option<String>,
-    /// WebRTC only: STUN discovery URL; may be repeated up to four times.
+    /// WebRTC only: STUN URL (default: Cloudflare); repeat up to four times.
     #[arg(long)]
     stun: Vec<String>,
+    /// WebRTC only: disable STUN discovery.
+    #[arg(long, conflicts_with = "stun")]
+    no_stun: bool,
     /// WebRTC only: include selected candidate addresses in diagnostics.
     #[arg(long)]
     include_addresses: bool,
@@ -132,9 +148,12 @@ struct ClientArgs {
     /// WebRTC only: HTTP(S) signaling service base URL.
     #[arg(long)]
     signal_url: Option<String>,
-    /// WebRTC only: STUN discovery URL; may be repeated up to four times.
+    /// WebRTC only: STUN URL (default: Cloudflare); repeat up to four times.
     #[arg(long)]
     stun: Vec<String>,
+    /// WebRTC only: disable STUN discovery.
+    #[arg(long, conflicts_with = "stun")]
+    no_stun: bool,
     /// WebRTC only: include selected candidate addresses in diagnostics.
     #[arg(long)]
     include_addresses: bool,
@@ -344,11 +363,14 @@ fn validate_webrtc_args(
     enabled: bool,
     signal_url: Option<&str>,
     stun: &[String],
+    no_stun: bool,
     include_addresses: bool,
 ) -> Result<(), String> {
     if !enabled {
-        if signal_url.is_some() || !stun.is_empty() || include_addresses {
-            return Err("--signal-url, --stun, and --include-addresses require --webrtc".into());
+        if signal_url.is_some() || !stun.is_empty() || no_stun || include_addresses {
+            return Err(
+                "--signal-url, --stun, --no-stun, and --include-addresses require --webrtc".into(),
+            );
         }
         return Ok(());
     }
@@ -362,10 +384,31 @@ fn validate_webrtc_args(
 fn build_webrtc_options(
     signal_url: Option<&str>,
     stun: &[String],
+    no_stun: bool,
     include_addresses: bool,
 ) -> Result<netsu::transport::webrtc::WebRtcOptions, String> {
+    let env_stun = if no_stun {
+        Some(String::new())
+    } else {
+        std::env::var("NETSU_STUN_URLS").ok()
+    };
+    build_webrtc_options_with_env(signal_url, stun, include_addresses, env_stun.as_deref())
+}
+
+#[cfg(feature = "webrtc")]
+fn build_webrtc_options_with_env(
+    signal_url: Option<&str>,
+    stun: &[String],
+    include_addresses: bool,
+    env_stun: Option<&str>,
+) -> Result<netsu::transport::webrtc::WebRtcOptions, String> {
     let signal_url = signal_url.ok_or_else(|| "--webrtc requires --signal-url".to_string())?;
-    netsu::transport::webrtc::WebRtcOptions::new(signal_url, stun, include_addresses)
+    let stun_urls = if stun.is_empty() {
+        parse_stun_urls(env_stun.unwrap_or(DEFAULT_STUN_URL))
+    } else {
+        stun.to_vec()
+    };
+    netsu::transport::webrtc::WebRtcOptions::new(signal_url, &stun_urls, include_addresses)
         .map_err(|error| error.to_string())
 }
 
@@ -482,14 +525,24 @@ fn active_ipv4s() -> Vec<String> {
 /// safe characters pass through unchanged; everything else is single-quoted.
 fn shell_arg(value: &str) -> String {
     if !value.is_empty()
-        && value.chars().all(|c| {
-            c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':' | '/' | '[' | ']')
-        })
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':' | '/'))
     {
         value.into()
     } else {
         format!("'{}'", value.replace('\'', "'\\''"))
     }
+}
+
+#[cfg(feature = "webrtc")]
+fn webrtc_stun_args(urls: &[String]) -> String {
+    if urls.is_empty() {
+        return " --no-stun".into();
+    }
+    urls.iter()
+        .map(|url| format!(" --stun {}", shell_arg(url)))
+        .collect()
 }
 
 /// A copy-paste `netsu client` command for a server that just started. `peer`
@@ -543,6 +596,7 @@ async fn run_server(a: ServerArgs) -> i32 {
         a.webrtc,
         a.signal_url.as_deref(),
         &a.stun,
+        a.no_stun,
         a.include_addresses,
     ) {
         eprintln!("netsu server: {error}");
@@ -550,7 +604,12 @@ async fn run_server(a: ServerArgs) -> i32 {
     }
     #[cfg(feature = "webrtc")]
     let webrtc = if a.webrtc {
-        match build_webrtc_options(a.signal_url.as_deref(), &a.stun, a.include_addresses) {
+        match build_webrtc_options(
+            a.signal_url.as_deref(),
+            &a.stun,
+            a.no_stun,
+            a.include_addresses,
+        ) {
             Ok(options) => Some(options),
             Err(error) => {
                 eprintln!("netsu server: {error}");
@@ -560,6 +619,11 @@ async fn run_server(a: ServerArgs) -> i32 {
     } else {
         None
     };
+    #[cfg(feature = "webrtc")]
+    let stun_args = webrtc
+        .as_ref()
+        .map(|options| webrtc_stun_args(&options.stun_urls))
+        .unwrap_or_default();
     // Print the server's view of throughput per interval + a final summary, so
     // both ends show a speed log (as iperf3 does).
     let on_event: netsu::server::ServerReporter = std::sync::Arc::new(|ev| {
@@ -608,11 +672,12 @@ async fn run_server(a: ServerArgs) -> i32 {
         }
     };
     match &server.endpoint_ticket {
+        #[cfg(feature = "webrtc")]
         Some(code) if a.webrtc => {
             println!("netsu server listening (webrtc)");
             println!("code: {code}");
             println!(
-                "client: {}",
+                "client: {}{stun_args}",
                 client_command_line("webrtc", a.port, code, None, a.signal_url.as_deref(), None)
             );
         }
@@ -737,6 +802,7 @@ async fn run_client_inner(a: ClientArgs) -> Result<(), CliFailure> {
         a.webrtc,
         a.signal_url.as_deref(),
         &a.stun,
+        a.no_stun,
         a.include_addresses,
     )
     .map_err(CliFailure::Config)?;
@@ -783,8 +849,13 @@ async fn run_client_inner(a: ClientArgs) -> Result<(), CliFailure> {
     #[cfg(feature = "webrtc")]
     let webrtc = if a.webrtc {
         Some(
-            build_webrtc_options(a.signal_url.as_deref(), &a.stun, a.include_addresses)
-                .map_err(CliFailure::Config)?,
+            build_webrtc_options(
+                a.signal_url.as_deref(),
+                &a.stun,
+                a.no_stun,
+                a.include_addresses,
+            )
+            .map_err(CliFailure::Config)?,
         )
     } else {
         None
@@ -974,6 +1045,59 @@ async fn wait_for_shutdown() {
 mod tests {
     use super::*;
     use netsu::error::SetupPhase;
+
+    #[cfg(feature = "webrtc")]
+    #[test]
+    fn webrtc_cli_defaults_to_cloudflare_stun() {
+        let options = build_webrtc_options_with_env(
+            Some("http://127.0.0.1:8787/v1/signal"),
+            &[],
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!(options.stun_urls, ["stun:stun.cloudflare.com:3478"]);
+    }
+
+    #[cfg(feature = "webrtc")]
+    #[test]
+    fn webrtc_cli_stun_flags_override_environment_and_empty_environment_disables_stun() {
+        let signal = Some("http://127.0.0.1:8787/v1/signal");
+        let options = build_webrtc_options_with_env(
+            signal,
+            &[],
+            false,
+            Some(" stun:a.example:3478, stun:b.example:53 "),
+        )
+        .unwrap();
+        assert_eq!(
+            options.stun_urls,
+            ["stun:a.example:3478", "stun:b.example:53"]
+        );
+        let options = build_webrtc_options_with_env(
+            signal,
+            &["stun:flag.example:3478".into()],
+            false,
+            Some("stun:env.example:3478"),
+        )
+        .unwrap();
+        assert_eq!(options.stun_urls, ["stun:flag.example:3478"]);
+        let options = build_webrtc_options_with_env(signal, &[], false, Some("")).unwrap();
+        assert!(options.stun_urls.is_empty());
+    }
+
+    #[cfg(feature = "webrtc")]
+    #[test]
+    fn webrtc_hint_quotes_ipv6_stun_urls_for_the_shell() {
+        let urls = [
+            "stun:stun.example:3478".into(),
+            "stun:[2001:db8::1]:3478".into(),
+        ];
+        assert_eq!(
+            webrtc_stun_args(&urls),
+            " --stun stun:stun.example:3478 --stun 'stun:[2001:db8::1]:3478'"
+        );
+    }
 
     #[test]
     fn webrtc_setup_failures_have_stable_exit_codes_and_json_kinds() {

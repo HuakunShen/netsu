@@ -334,6 +334,19 @@ async fn webrtc_cli_rejects_invalid_configuration_with_exit_two() {
             "unexpected argument '--relay'",
         ),
         (vec!["server", "--signal-url", signal], "require --webrtc"),
+        (vec!["server", "--no-stun"], "require --webrtc"),
+        (
+            vec![
+                "server",
+                "--webrtc",
+                "--signal-url",
+                signal,
+                "--stun",
+                "stun:example.com:3478",
+                "--no-stun",
+            ],
+            "cannot be used with",
+        ),
     ];
 
     for (args, expected) in cases {
@@ -389,7 +402,14 @@ async fn webrtc_cli_server_and_client_complete_over_real_workerd() {
     let worker = WorkerdGuard::start(&repo_root()).await;
     let signal_url = format!("http://127.0.0.1:{CLI_WORKER_PORT}/v1/signal");
     let mut server = Command::new(bin())
-        .args(["server", "--webrtc", "--signal-url", &signal_url])
+        .args([
+            "server",
+            "--webrtc",
+            "--signal-url",
+            &signal_url,
+            "--no-stun",
+        ])
+        .env("NETSU_STUN_URLS", "turn:invalid.example:3478")
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .kill_on_drop(true)
@@ -398,33 +418,24 @@ async fn webrtc_cli_server_and_client_complete_over_real_workerd() {
     let stdout = server.stdout.take().expect("server stdout");
     let mut lines = BufReader::new(stdout).lines();
     // The all-feature debug binary has the same cold-load cost as Wrangler on
-    // external workspaces; readiness is the emitted room code.
-    let code = tokio::time::timeout(Duration::from_secs(60), async {
+    // external workspaces; readiness is the emitted client command.
+    let client_command = tokio::time::timeout(Duration::from_secs(60), async {
         while let Some(line) = lines.next_line().await.expect("read server output") {
-            if let Some(code) = line.strip_prefix("code: ") {
-                return code.to_string();
+            if let Some(command) = line.strip_prefix("client: netsu ") {
+                return command.to_string();
             }
         }
-        panic!("WebRTC CLI server exited before printing a room code");
+        panic!("WebRTC CLI server exited before printing a client command");
     })
     .await
-    .expect("WebRTC CLI server did not print a room code");
+    .expect("WebRTC CLI server did not print a client command");
 
     let output = tokio::time::timeout(
         Duration::from_secs(60),
         Command::new(bin())
-            .args([
-                "client",
-                &code,
-                "--webrtc",
-                "--signal-url",
-                &signal_url,
-                "-t",
-                "1",
-                "-P",
-                "4",
-                "--json",
-            ])
+            .args(client_command.split_ascii_whitespace())
+            .args(["-t", "1", "-P", "4", "--json"])
+            .env("NETSU_STUN_URLS", "turn:invalid.example:3478")
             .stdin(Stdio::null())
             .output(),
     )

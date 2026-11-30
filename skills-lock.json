@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "skills": {
+    "iroh-development": {
+      "source": "HuakunShen/skills",
+      "sourceType": "github",
+      "skillPath": "iroh-development/SKILL.md",
+      "computedHash": "4d1ff0f0651bf8f7cfe5b7d6664cea090827ff81057c43bb7e7013bd37d24a4b"
+    },
+    "ratatui-dev": {
+      "source": "HuakunShen/skills",
+      "sourceType": "github",
+      "skillPath": "ratatui-dev/SKILL.md",
+      "computedHash": "5389dfc9dd3d512b87da1669377b29ad3e02b6a17edfb8bc58035891582ce159"
+    }
+  }
+}

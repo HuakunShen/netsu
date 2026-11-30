@@ -5,11 +5,28 @@ on:
   pull_request:
 
 jobs:
+  installer:
+    name: Installer (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun test scripts/install.test.ts
+      - name: ShellCheck
+        if: runner.os == 'Linux'
+        run: shellcheck -s sh install.sh
+
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
+      - name: Test Homebrew formula generation
+        run: bun test scripts/render-homebrew.test.ts
       - run: sudo apt-get update && sudo apt-get install -y iperf3
       - run: bun install --frozen-lockfile
       - name: Audit JavaScript dependency lockfile
@@ -51,14 +68,14 @@ jobs:
       - name: Install cargo-audit
         run: cargo install cargo-audit --version 0.22.2 --locked
       - name: Audit Rust dependency lockfile
-        # These two unmaintained crates are pre-existing target-specific
-        # transitive dependencies of Iroh. Keep the exceptions explicit so
-        # every new vulnerability, unsoundness notice, or unmaintained crate
-        # still fails CI.
+        # Iroh's Linux network monitor still depends on the unmaintained
+        # `paste` crate, and its Windows monitor (netwatch -> wmi) on the
+        # unmaintained `chrono` crate. Keep the exceptions limited to those
+        # two advisories; see docs/dependency-security-policy.md.
         run: >-
           cargo audit --deny warnings
-          --ignore RUSTSEC-2023-0089
           --ignore RUSTSEC-2024-0436
+          --ignore RUSTSEC-2026-0543
         working-directory: netsu-rs
       - run: cargo fmt --check
         working-directory: netsu-rs

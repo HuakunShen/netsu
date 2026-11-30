@@ -62,6 +62,7 @@ jobs:
 
       - name: Validate the signaling Worker
         run: |
+          bun test scripts/signal-redaction.test.ts
           bun run signal:typecheck
           bun run signal:test
           bun run signal:test:workerd

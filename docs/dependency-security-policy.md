@@ -58,12 +58,16 @@ of truth. Miniflare currently pins advisory-affected `sharp 0.34.5`, so the
 root lockfile overrides it to `sharp 0.35.3`; the workerd test gate verifies
 the supported netsu server paths with that override.
 
-The Rust lockfile contains two pre-existing, target-specific unmaintained
-transitive crates from the Iroh dependency graph:
+The CI audit exception `RUSTSEC-2024-0436` covers `paste`, an unmaintained
+transitive crate in Iroh's Linux network-monitoring stack. The audit fails
+on every other vulnerability or informational warning.
 
-- `RUSTSEC-2023-0089` (`atomic-polyfill`) via `iroh -> postcard -> heapless`.
-- `RUSTSEC-2024-0436` (`paste`) via Iroh's Linux netlink/network-watch stack.
+The CI audit exception `RUSTSEC-2026-0543` (added 2026-11-30) covers `chrono`,
+flagged unmaintained with no patched release. It is not a direct dependency:
+it is compiled only on Windows, through `iroh` -> `netwatch` -> `wmi`, whose
+`chrono` feature netsu cannot turn off. The advisory reports no vulnerability.
+Remove the exception when Iroh's dependency tree drops `chrono`.
 
-They are explicit CI exceptions and were not introduced by QUIC/WebRTC. The
-strict audit still fails for every other vulnerability or informational
-warning.
+Netsu encodes Iroh v1 endpoint tickets with Postcard's `use-std` feature.
+Removing `iroh-tickets` and turning off Postcard's defaults removed both
+`heapless` and `atomic-polyfill` from the lockfile.

@@ -1,4 +1,5 @@
 use crate::error::{NetsuError, Result, SetupPhase, WebRtcSetupFailure, webrtc_setup_error};
+use webrtc::peer_connection::{RTCIceCandidate, RTCIceCandidateType, RTCIceProtocol};
 
 #[derive(Debug, Clone)]
 pub struct WebRtcSetupMetrics {
@@ -108,12 +109,11 @@ impl SelectedCandidatePair {
     }
 
     pub(crate) fn from_rtc(
-        pair: webrtc::ice_transport::ice_candidate_pair::RTCIceCandidatePair,
+        local: &RTCIceCandidate,
+        remote: &RTCIceCandidate,
         include_addresses: bool,
     ) -> Result<Self> {
-        fn convert(
-            candidate: webrtc::ice_transport::ice_candidate::RTCIceCandidate,
-        ) -> SelectedCandidate {
+        fn convert(candidate: &RTCIceCandidate) -> SelectedCandidate {
             let address = if candidate.address.contains(':') {
                 format!("[{}]:{}", candidate.address, candidate.port)
             } else {
@@ -126,30 +126,28 @@ impl SelectedCandidatePair {
             }
         }
 
-        Self::new(convert(pair.local), convert(pair.remote), include_addresses)
+        Self::new(convert(local), convert(remote), include_addresses)
     }
 }
 
-impl From<webrtc::ice_transport::ice_candidate_type::RTCIceCandidateType> for CandidateKind {
-    fn from(value: webrtc::ice_transport::ice_candidate_type::RTCIceCandidateType) -> Self {
-        use webrtc::ice_transport::ice_candidate_type::RTCIceCandidateType;
+impl From<RTCIceCandidateType> for CandidateKind {
+    fn from(value: RTCIceCandidateType) -> Self {
         match value {
             RTCIceCandidateType::Host => Self::Host,
             RTCIceCandidateType::Srflx => Self::ServerReflexive,
             RTCIceCandidateType::Prflx => Self::PeerReflexive,
             RTCIceCandidateType::Relay => Self::Relay,
-            RTCIceCandidateType::Unspecified => Self::Unknown,
+            _ => Self::Unknown,
         }
     }
 }
 
-impl From<webrtc::ice_transport::ice_protocol::RTCIceProtocol> for IceProtocol {
-    fn from(value: webrtc::ice_transport::ice_protocol::RTCIceProtocol) -> Self {
-        use webrtc::ice_transport::ice_protocol::RTCIceProtocol;
+impl From<RTCIceProtocol> for IceProtocol {
+    fn from(value: RTCIceProtocol) -> Self {
         match value {
             RTCIceProtocol::Udp => Self::Udp,
             RTCIceProtocol::Tcp => Self::Tcp,
-            RTCIceProtocol::Unspecified => Self::Unknown,
+            _ => Self::Unknown,
         }
     }
 }

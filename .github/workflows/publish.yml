@@ -127,3 +127,32 @@ jobs:
           tar: unix
           zip: windows
           checksum: sha256
+
+  homebrew-formula:
+    name: Generate Homebrew formula
+    needs: release-binaries
+    if: ${{ !github.event.release.prerelease && github.repository == 'HuakunShen/netsu' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - name: Verify tag matches the Rust package version
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          bun -e 'const manifest = Bun.TOML.parse(await Bun.file("netsu-rs/Cargo.toml").text()); if ("v" + manifest.package.version !== process.env.RELEASE_TAG) throw new Error("Release tag does not match Rust package version");'
+      - name: Generate and attach formula
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/netsu-homebrew"
+          gh release download "$RELEASE_TAG" --dir "$RUNNER_TEMP/netsu-homebrew" \
+            --pattern 'netsu-*-apple-darwin.tar.gz' \
+            --pattern 'netsu-*-unknown-linux-gnu.tar.gz'
+          bun scripts/render-homebrew.ts "$RELEASE_TAG" "$RUNNER_TEMP/netsu-homebrew" > "$RUNNER_TEMP/netsu.rb"
+          ruby -c "$RUNNER_TEMP/netsu.rb"
+          gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/netsu.rb" --clobber

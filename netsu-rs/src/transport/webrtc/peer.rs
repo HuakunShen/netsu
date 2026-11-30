@@ -1,31 +1,29 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use bytes::BytesMut;
+use rtc::ice::mdns::MulticastDnsMode;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
 use tokio::time;
-use webrtc::api::APIBuilder;
-use webrtc::data_channel::RTCDataChannel;
-use webrtc::data_channel::data_channel_init::RTCDataChannelInit;
-use webrtc::ice_transport::ice_candidate::RTCIceCandidateInit;
-use webrtc::ice_transport::ice_candidate_pair::RTCIceCandidatePair;
-use webrtc::ice_transport::ice_server::RTCIceServer;
-use webrtc::peer_connection::RTCPeerConnection;
-use webrtc::peer_connection::configuration::RTCConfiguration;
-use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
-use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
+use webrtc::data_channel::{DataChannel, DataChannelEvent, RTCDataChannelInit};
+use webrtc::peer_connection::{
+    PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCConfigurationBuilder,
+    RTCIceCandidateInit, RTCIceGatheringState, RTCIceServer, RTCPeerConnectionIceEvent,
+    RTCPeerConnectionState, RTCSessionDescription, SettingEngineBuilder,
+};
 
 use crate::error::{NetsuError, Result, SetupPhase, WebRtcSetupFailure, webrtc_setup_error};
 
 use super::channel::WebRtcChannel;
 use super::config::WebRtcOptions;
 use super::metrics::{SelectedCandidatePair, WebRtcSetupMetrics};
-use super::pipe::{DataChannelSink, WebRtcInbound, WebRtcPipe};
+use super::pipe::{DataChannelSink, SEND_HIGH_WATERMARK, WebRtcInbound, WebRtcPipe};
 use super::signaling::{
-    ClientSignalMessage, DescriptionType, SIGNAL_PROTOCOL_VERSION, ServerSignalMessage,
-    SignalingSession,
+    ClientSignalMessage, DescriptionType, MAX_SIGNAL_CANDIDATES_PER_PEER, SIGNAL_PROTOCOL_VERSION,
+    ServerSignalMessage, SignalingSession,
 };
 
 pub const WEBRTC_SUBPROTOCOL: &str = "netsu/iperf3-webrtc/1";
@@ -159,21 +157,44 @@ impl PendingChannel {
     }
 }
 
-struct RemoteChannelEvent {
-    metadata: ChannelMetadata,
-    prepared: Option<(ChannelKind, PendingChannel)>,
+struct PeerEvents {
+    local_ice: mpsc::Sender<LocalIceEvent>,
+    state: watch::Sender<RTCPeerConnectionState>,
+    remote_channels: mpsc::Sender<Arc<dyn DataChannel>>,
+}
+
+#[async_trait]
+impl PeerConnectionEventHandler for PeerEvents {
+    async fn on_ice_candidate(&self, event: RTCPeerConnectionIceEvent) {
+        if let Ok(candidate) = event.candidate.to_json() {
+            let _ = self.local_ice.try_send(LocalIceEvent::Candidate(candidate));
+        }
+    }
+
+    async fn on_ice_gathering_state_change(&self, state: RTCIceGatheringState) {
+        if state == RTCIceGatheringState::Complete {
+            let _ = self.local_ice.try_send(LocalIceEvent::Complete);
+        }
+    }
+
+    async fn on_connection_state_change(&self, state: RTCPeerConnectionState) {
+        self.state.send_replace(state);
+    }
+
+    async fn on_data_channel(&self, channel: Arc<dyn DataChannel>) {
+        let _ = self.remote_channels.try_send(channel);
+    }
 }
 
 /// One bounded, data-only PeerConnection. Signaling transports SDP and the
 /// [`LocalIceEvent`] stream; this type never logs either.
 pub struct WebRtcPeer {
-    pc: Arc<RTCPeerConnection>,
+    pc: Box<dyn PeerConnection>,
     role: PeerRole,
     include_addresses: bool,
     local_ice_rx: mpsc::Receiver<LocalIceEvent>,
     peer_state_rx: watch::Receiver<RTCPeerConnectionState>,
-    selected_pair_rx: watch::Receiver<Option<RTCIceCandidatePair>>,
-    remote_channel_rx: mpsc::Receiver<RemoteChannelEvent>,
+    remote_channel_rx: mpsc::Receiver<Arc<dyn DataChannel>>,
     remote_manifest: ChannelManifest,
     remote_channels: HashMap<ChannelKind, PendingChannel>,
     prepared_control: Option<PendingChannel>,
@@ -186,86 +207,57 @@ pub struct WebRtcPeer {
 impl WebRtcPeer {
     pub async fn new(options: &WebRtcOptions, role: PeerRole) -> Result<Self> {
         crate::crypto::ensure_rustls_provider();
-        let configuration = RTCConfiguration {
-            ice_servers: options
-                .stun_urls
-                .iter()
-                .map(|url| RTCIceServer {
-                    urls: vec![url.clone()],
-                    ..Default::default()
-                })
-                .collect(),
-            ..Default::default()
-        };
-        let pc = Arc::new(
-            APIBuilder::new()
+        let ice_servers = options
+            .stun_urls
+            .iter()
+            .map(|url| RTCIceServer {
+                urls: vec![url.clone()],
+                ..Default::default()
+            })
+            .collect::<Vec<_>>();
+        // The default mDNS mode opens a multicast socket to resolve `.local`
+        // candidates. Hosts without a multicast-capable interface (some
+        // containers) reject that socket with ENODEV, so retry without mDNS
+        // instead of failing; direct candidates carry plain IPs either way.
+        let mut built = None;
+        for mdns_mode in [MulticastDnsMode::QueryOnly, MulticastDnsMode::Disabled] {
+            let setting_engine = SettingEngineBuilder::new()
+                .with_multicast_dns_mode(mdns_mode)
+                .build();
+            let configuration = RTCConfigurationBuilder::default()
+                .with_ice_servers(ice_servers.clone())
+                .build();
+            // Keep space for the completion event and for detecting an over-limit
+            // candidate without blocking the connection driver on signaling.
+            let (local_ice_tx, local_ice_rx) = mpsc::channel(MAX_SIGNAL_CANDIDATES_PER_PEER + 2);
+            let (peer_state_tx, peer_state_rx) = watch::channel(RTCPeerConnectionState::New);
+            let (remote_channel_tx, remote_channel_rx) = mpsc::channel(MAX_PAYLOAD_CHANNELS + 1);
+            let result = PeerConnectionBuilder::new()
+                .with_configuration(configuration)
+                .with_setting_engine(setting_engine)
+                .with_udp_addrs(vec!["0.0.0.0:0", "[::]:0"])
+                .with_data_channel_send_buffer_limit(SEND_HIGH_WATERMARK)
+                .with_handler(Arc::new(PeerEvents {
+                    local_ice: local_ice_tx,
+                    state: peer_state_tx,
+                    remote_channels: remote_channel_tx,
+                }))
                 .build()
-                .new_peer_connection(configuration)
-                .await
-                .map_err(|_| transport_closed())?,
-        );
-
-        let (local_ice_tx, local_ice_rx) = mpsc::channel(17);
-        pc.on_ice_candidate(Box::new(move |candidate| {
-            let local_ice_tx = local_ice_tx.clone();
-            Box::pin(async move {
-                let event = match candidate {
-                    Some(candidate) => match candidate.to_json() {
-                        Ok(candidate) => LocalIceEvent::Candidate(candidate),
-                        Err(_) => LocalIceEvent::Complete,
-                    },
-                    None => LocalIceEvent::Complete,
-                };
-                let _ = local_ice_tx.send(event).await;
-            })
-        }));
-
-        let (peer_state_tx, peer_state_rx) = watch::channel(RTCPeerConnectionState::New);
-        pc.on_peer_connection_state_change(Box::new(move |state| {
-            let peer_state_tx = peer_state_tx.clone();
-            Box::pin(async move {
-                peer_state_tx.send_replace(state);
-            })
-        }));
-
-        let (selected_pair_tx, selected_pair_rx) = watch::channel(None);
-        pc.sctp()
-            .transport()
-            .ice_transport()
-            .on_selected_candidate_pair_change(Box::new(move |pair| {
-                let selected_pair_tx = selected_pair_tx.clone();
-                Box::pin(async move {
-                    selected_pair_tx.send_replace(Some(pair));
-                })
-            }));
-
-        let (remote_channel_tx, remote_channel_rx) = mpsc::channel(MAX_PAYLOAD_CHANNELS + 1);
-        pc.on_data_channel(Box::new(move |channel| {
-            let remote_channel_tx = remote_channel_tx.clone();
-            Box::pin(async move {
-                // Install inbound callbacks inside the RTC callback. The
-                // protocol does not claim this channel until after direct-path
-                // validation, but the offerer may legally send immediately
-                // after its side opens; deferring attachment would drop those
-                // early bytes before `accept_control`/`accept_payload` runs.
-                let metadata = channel_metadata(&channel);
-                let prepared = match provisional_channel_kind(&metadata.label) {
-                    Some(kind) => Some((kind, attach_channel(channel, kind).await)),
-                    None => None,
-                };
-                let _ = remote_channel_tx
-                    .send(RemoteChannelEvent { metadata, prepared })
-                    .await;
-            })
-        }));
+                .await;
+            if let Ok(pc) = result {
+                built = Some((pc, local_ice_rx, peer_state_rx, remote_channel_rx));
+                break;
+            }
+        }
+        let (pc, local_ice_rx, peer_state_rx, remote_channel_rx) =
+            built.ok_or_else(transport_closed)?;
 
         Ok(Self {
-            pc,
+            pc: Box::new(pc),
             role,
             include_addresses: options.include_addresses,
             local_ice_rx,
             peer_state_rx,
-            selected_pair_rx,
             remote_channel_rx,
             remote_manifest: ChannelManifest::new(MAX_PAYLOAD_CHANNELS)?,
             remote_channels: HashMap::new(),
@@ -284,7 +276,7 @@ impl WebRtcPeer {
             ));
         }
         let channel = self.create_data_channel(CONTROL_CHANNEL_LABEL).await?;
-        self.prepared_control = Some(attach_channel(channel, ChannelKind::Control).await);
+        self.prepared_control = Some(attach_channel(channel, ChannelKind::Control));
         Ok(())
     }
 
@@ -306,7 +298,6 @@ impl WebRtcPeer {
         let label = data_channel_label(index);
         let channel = self.create_data_channel(&label).await?;
         match attach_channel(channel, ChannelKind::Payload(index))
-            .await
             .wait()
             .await?
         {
@@ -423,8 +414,19 @@ impl WebRtcPeer {
     pub async fn wait_for_direct_path(&mut self) -> Result<SelectedCandidatePair> {
         let wait = async {
             loop {
-                if let Some(pair) = self.selected_pair_rx.borrow().clone() {
-                    return SelectedCandidatePair::from_rtc(pair, self.include_addresses);
+                if let Some(sctp) = self.pc.sctp().await
+                    && let Some(pair) = sctp
+                        .transport()
+                        .ice_transport()
+                        .get_selected_candidate_pair()
+                        .await
+                        .map_err(|_| transport_closed())?
+                {
+                    return SelectedCandidatePair::from_rtc(
+                        pair.local(),
+                        pair.remote(),
+                        self.include_addresses,
+                    );
                 }
                 match *self.peer_state_rx.borrow() {
                     RTCPeerConnectionState::Failed
@@ -436,9 +438,7 @@ impl WebRtcPeer {
                     changed = self.peer_state_rx.changed() => {
                         changed.map_err(|_| transport_closed())?;
                     }
-                    changed = self.selected_pair_rx.changed() => {
-                        changed.map_err(|_| transport_closed())?;
-                    }
+                    _ = time::sleep(Duration::from_millis(20)) => {}
                 }
             }
         };
@@ -463,12 +463,12 @@ impl WebRtcPeer {
             .map_err(|_| transport_closed())
     }
 
-    async fn create_data_channel(&self, label: &str) -> Result<Arc<RTCDataChannel>> {
+    async fn create_data_channel(&self, label: &str) -> Result<Arc<dyn DataChannel>> {
         let init = RTCDataChannelInit {
-            ordered: Some(true),
+            ordered: true,
             max_packet_life_time: None,
             max_retransmits: None,
-            protocol: Some(WEBRTC_SUBPROTOCOL.to_owned()),
+            protocol: WEBRTC_SUBPROTOCOL.to_owned(),
             negotiated: None,
         };
         self.pc
@@ -497,20 +497,16 @@ impl WebRtcPeer {
             if let Some(pending) = self.remote_channels.remove(&expected) {
                 return pending.wait().await;
             }
-            let event = time::timeout(CHANNEL_OPEN_TIMEOUT, self.remote_channel_rx.recv())
+            let channel = time::timeout(CHANNEL_OPEN_TIMEOUT, self.remote_channel_rx.recv())
                 .await
                 .map_err(|_| channels_timed_out())?
                 .ok_or_else(transport_closed)?;
-            let kind = self.remote_manifest.accept(event.metadata)?;
-            let (prepared_kind, pending) = event
-                .prepared
-                .ok_or_else(|| protocol_error("unknown WebRTC DataChannel label"))?;
-            if prepared_kind != kind {
-                return Err(protocol_error("invalid WebRTC DataChannel label"));
-            }
-            if self.remote_channels.insert(kind, pending).is_some() {
-                return Err(protocol_error("duplicate WebRTC DataChannel label"));
-            }
+            let metadata = channel_metadata(channel.as_ref())
+                .await
+                .map_err(|_| transport_closed())?;
+            let kind = self.remote_manifest.accept(metadata)?;
+            self.remote_channels
+                .insert(kind, attach_channel(channel, kind));
         }
     }
 }
@@ -597,6 +593,7 @@ async fn negotiate_offerer_inner(
                     sdp_mid,
                     sdp_mline_index,
                     username_fragment,
+                    url: None,
                 })
                 .await?;
             }
@@ -646,6 +643,7 @@ async fn negotiate_answerer_inner(
                     sdp_mid,
                     sdp_mline_index,
                     username_fragment,
+                    url: None,
                 })
                 .await?;
             }
@@ -677,9 +675,14 @@ async fn expect_peer_ready(signaling: &mut SignalingSession, listener_wait: bool
 }
 
 async fn send_local_ice(peer: &mut WebRtcPeer, signaling: &mut SignalingSession) -> Result<()> {
+    let mut sent = 0;
     loop {
         match peer.next_local_ice().await? {
             LocalIceEvent::Candidate(candidate) => {
+                sent += 1;
+                if sent > MAX_SIGNAL_CANDIDATES_PER_PEER {
+                    return Err(protocol_error("WebRTC ICE candidate limit exceeded"));
+                }
                 signaling
                     .send(&ClientSignalMessage::Candidate {
                         v: SIGNAL_PROTOCOL_VERSION,
@@ -733,27 +736,25 @@ fn elapsed_ms(started: Instant) -> f64 {
     started.elapsed().as_secs_f64() * 1_000.0
 }
 
-fn channel_metadata(channel: &RTCDataChannel) -> ChannelMetadata {
-    ChannelMetadata {
-        label: channel.label().to_owned(),
-        protocol: channel.protocol().to_owned(),
-        ordered: channel.ordered(),
-        max_packet_lifetime: channel.max_packet_lifetime(),
-        max_retransmits: channel.max_retransmits(),
-        negotiated: channel.negotiated(),
-    }
+async fn channel_metadata(channel: &dyn DataChannel) -> webrtc::error::Result<ChannelMetadata> {
+    Ok(ChannelMetadata {
+        label: channel.label().await?,
+        protocol: channel.protocol().await?,
+        ordered: channel.ordered().await?,
+        max_packet_lifetime: channel.max_packet_life_time().await?,
+        max_retransmits: channel.max_retransmits().await?,
+        negotiated: channel.negotiated().await?,
+    })
 }
 
-fn provisional_channel_kind(label: &str) -> Option<ChannelKind> {
-    if label == CONTROL_CHANNEL_LABEL {
-        return Some(ChannelKind::Control);
-    }
-    let index = label.strip_prefix("netsu-data/")?.parse::<usize>().ok()?;
-    (index < MAX_PAYLOAD_CHANNELS).then_some(ChannelKind::Payload(index))
-}
-
-async fn attach_channel(channel: Arc<RTCDataChannel>, kind: ChannelKind) -> PendingChannel {
-    let sink = Arc::new(RtcDataChannelSink::new(Arc::clone(&channel)));
+fn attach_channel(channel: Arc<dyn DataChannel>, kind: ChannelKind) -> PendingChannel {
+    let (opened_tx, opened_rx) = oneshot::channel();
+    let buffered_low = Arc::new(Notify::new());
+    let sink = Arc::new(RtcDataChannelSink {
+        channel: Arc::clone(&channel),
+        buffered_low: Arc::clone(&buffered_low),
+        events: std::sync::OnceLock::new(),
+    });
     let (opened_channel, inbound) = match kind {
         ChannelKind::Control => {
             let (pipe, inbound) = WebRtcPipe::new(sink.clone());
@@ -765,127 +766,99 @@ async fn attach_channel(channel: Arc<RTCDataChannel>, kind: ChannelKind) -> Pend
         }
     };
 
-    attach_inbound_callbacks(&channel, inbound);
-    let (opened_tx, opened_rx) = oneshot::channel();
-    let open_sink = Arc::clone(&sink);
-    channel.on_open(Box::new(move || {
-        Box::pin(async move {
-            open_sink.mark_open().await;
-            let _ = opened_tx.send(());
-        })
-    }));
-    sink.attach_buffered_amount_callback().await;
+    let _ = sink.events.set(tokio::spawn(poll_channel_events(
+        channel,
+        inbound,
+        opened_tx,
+        buffered_low,
+    )));
     PendingChannel {
         channel: Some(opened_channel),
         opened: opened_rx,
     }
 }
 
-fn attach_inbound_callbacks(channel: &RTCDataChannel, inbound: WebRtcInbound) {
-    let message_inbound = inbound.clone();
-    channel.on_message(Box::new(move |message| {
-        let inbound = message_inbound.clone();
-        Box::pin(async move {
-            if message.is_string {
-                let _ = inbound.feed_text("").await;
-            } else {
-                let _ = inbound.feed_binary(&message.data).await;
+async fn poll_channel_events(
+    channel: Arc<dyn DataChannel>,
+    inbound: WebRtcInbound,
+    opened_tx: oneshot::Sender<()>,
+    buffered_low: Arc<Notify>,
+) {
+    let mut opened = Some(opened_tx);
+    while let Some(event) = channel.poll().await {
+        match event {
+            DataChannelEvent::OnOpen => {
+                if let Some(tx) = opened.take() {
+                    let _ = tx.send(());
+                }
             }
-        })
-    }));
-    let close_inbound = inbound.clone();
-    channel.on_close(Box::new(move || {
-        let inbound = close_inbound.clone();
-        Box::pin(async move {
-            inbound.close().await;
-        })
-    }));
-    channel.on_error(Box::new(move |_| {
-        let inbound = inbound.clone();
-        Box::pin(async move {
-            inbound.fail().await;
-        })
-    }));
+            DataChannelEvent::OnMessage(message) => {
+                let result = if message.is_string {
+                    inbound.feed_text("").await
+                } else {
+                    inbound.feed_binary(&message.data).await
+                };
+                if result.is_err() {
+                    break;
+                }
+            }
+            DataChannelEvent::OnError => {
+                inbound.fail().await;
+                break;
+            }
+            DataChannelEvent::OnClose => break,
+            DataChannelEvent::OnBufferedAmountLow => buffered_low.notify_waiters(),
+            _ => {}
+        }
+    }
+    inbound.close().await;
 }
 
 struct RtcDataChannelSink {
-    channel: Arc<RTCDataChannel>,
+    channel: Arc<dyn DataChannel>,
     buffered_low: Arc<Notify>,
-    open_buffer_floor: AtomicUsize,
+    events: std::sync::OnceLock<JoinHandle<()>>,
 }
 
-impl RtcDataChannelSink {
-    fn new(channel: Arc<RTCDataChannel>) -> Self {
-        Self {
-            channel,
-            buffered_low: Arc::new(Notify::new()),
-            open_buffer_floor: AtomicUsize::new(0),
+impl Drop for RtcDataChannelSink {
+    fn drop(&mut self) {
+        if let Some(events) = self.events.get() {
+            events.abort();
         }
-    }
-
-    async fn attach_buffered_amount_callback(&self) {
-        let callback_notify = Arc::clone(&self.buffered_low);
-        self.channel
-            .on_buffered_amount_low(Box::new(move || {
-                callback_notify.notify_waiters();
-                Box::pin(async {})
-            }))
-            .await;
-    }
-
-    async fn mark_open(&self) {
-        // The pinned webrtc-rs line includes its DCEP OPEN frame in the SCTP
-        // stream's buffered amount even though it is not application payload.
-        // Record that immutable floor once so netsu drains only bytes it sent.
-        self.open_buffer_floor
-            .store(self.channel.buffered_amount().await, Ordering::Release);
-    }
-
-    fn floor(&self) -> usize {
-        self.open_buffer_floor.load(Ordering::Acquire)
     }
 }
 
 #[async_trait]
 impl DataChannelSink for RtcDataChannelSink {
     async fn send_binary(&self, data: &[u8]) -> Result<()> {
-        let data_len = data.len();
-        let sent = time::timeout(
+        time::timeout(
             super::pipe::DATA_CHANNEL_DRAIN_TIMEOUT,
-            self.channel.send(&data.to_vec().into()),
+            self.channel.send(BytesMut::from(data)),
         )
         .await
         .map_err(|_| protocol_error("WebRTC DataChannel send timed out"))?
-        .map_err(|_| protocol_error("WebRTC DataChannel send failed"))?;
-        if sent != data_len {
-            return Err(protocol_error("WebRTC DataChannel short send"));
-        }
-        Ok(())
+        .map_err(|_| protocol_error("WebRTC DataChannel send failed"))
     }
 
     async fn buffered_amount(&self) -> usize {
-        self.channel
-            .buffered_amount()
-            .await
-            .saturating_sub(self.floor())
+        self.channel.outstanding_bytes().await.unwrap_or_default()
     }
 
     async fn set_buffered_amount_low_threshold(&self, bytes: usize) {
-        self.channel
-            .set_buffered_amount_low_threshold(self.floor().saturating_add(bytes))
+        let _ = self
+            .channel
+            .set_buffered_amount_low_threshold(u32::try_from(bytes).unwrap_or(u32::MAX))
             .await;
     }
 
     async fn wait_buffered_amount_at_most(&self, maximum: usize) {
         loop {
             let notified = self.buffered_low.notified();
-            if self.channel.buffered_amount().await <= self.floor().saturating_add(maximum) {
+            if self.buffered_amount().await <= maximum {
                 return;
             }
-            // webrtc-rs can release the final buffered bytes in the narrow
-            // window before a newly installed zero-threshold callback becomes
-            // observable. The event remains the fast path; this coarse timer
-            // is only a lost-wakeup guard and is never a zero-delay spin.
+            // The low-watermark event measures packetized bytes. Recheck total
+            // outstanding bytes so messages still in the send queue count too.
             tokio::select! {
                 _ = notified => {}
                 _ = time::sleep(Duration::from_millis(10)) => {}
