@@ -3,6 +3,7 @@
   "private": true,
   "scripts": {
     "build": "turbo build",
+    "build:web": "bun run --cwd apps/web build",
     "dev": "turbo dev",
     "lint": "turbo lint",
     "test": "turbo test",
