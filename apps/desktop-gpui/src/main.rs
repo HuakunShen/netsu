@@ -30,6 +30,10 @@ fn main() {
             std::process::exit(1);
         }
     };
+    // Leaked on purpose: gpui drops the `run` closure once the window is open, and
+    // dropping the tokio runtime cancels the event forwarder ("event stream stopped").
+    // The runtime must live as long as the process.
+    let runtime: &'static HostRuntime = Box::leak(Box::new(runtime));
     let controller = Controller::new(runtime.handle());
     let quit_controller = controller.clone();
 
@@ -68,7 +72,7 @@ fn main() {
             ..Default::default()
         };
         open_window(options, cx, |window, cx| {
-            let store = cx.new(|cx| SessionStore::new(controller.clone(), &runtime, cx));
+            let store = cx.new(|cx| SessionStore::new(controller.clone(), runtime, cx));
             cx.new(|cx| AppState::new(store, window, cx))
         })
         .expect("failed to open the window");
