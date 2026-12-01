@@ -28,8 +28,8 @@ use tokio::net::TcpStream;
 
 use crate::error::{NetsuError, Result};
 use crate::protocol::pipe::BytePipe;
-use crate::transport::iface::{LocalInterface, connect_tcp};
 use crate::streams::channel::DataChannel;
+use crate::transport::iface::{LocalInterface, connect_tcp};
 
 /// Default connect deadline. The TypeScript implementation shipped without
 /// one and an unreachable host hung the connect promise forever; flagged in

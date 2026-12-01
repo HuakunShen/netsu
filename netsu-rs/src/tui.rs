@@ -366,7 +366,11 @@ impl Cross {
 
     /// The Options row's label for the interface: automatic, or the picked name and address.
     fn interface_label(&self) -> String {
-        match self.interface_sel.checked_sub(1).and_then(|i| self.interfaces.get(i)) {
+        match self
+            .interface_sel
+            .checked_sub(1)
+            .and_then(|i| self.interfaces.get(i))
+        {
             Some(choice) => format!("{} {}", choice.name, choice.ipv4),
             None => "automatic".to_string(),
         }

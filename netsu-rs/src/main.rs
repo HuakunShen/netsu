@@ -326,7 +326,11 @@ fn run_interfaces() -> i32 {
         eprintln!("netsu interfaces: no interface with an IPv4 address was found");
         return EXIT_RUNTIME;
     }
-    let width = choices.iter().map(|choice| choice.name.len()).max().unwrap_or(0);
+    let width = choices
+        .iter()
+        .map(|choice| choice.name.len())
+        .max()
+        .unwrap_or(0);
     for choice in choices {
         let note = if choice.loopback { " (loopback)" } else { "" };
         println!("{:<width$}  {}{note}", choice.name, choice.ipv4);

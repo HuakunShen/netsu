@@ -163,34 +163,6 @@ fn bind_device(_fd: std::os::fd::RawFd, iface: &LocalInterface) -> io::Result<()
     ))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn unknown_interface_fails_before_any_socket_is_opened() {
-        let error = LocalInterface::resolve("netsu-no-such-iface0").unwrap_err();
-        assert!(error.to_string().contains("netsu-no-such-iface0"));
-    }
-
-    #[test]
-    fn listed_interfaces_have_unique_names() {
-        let choices = list_interfaces();
-        let mut names: Vec<String> = choices.iter().map(|choice| choice.name.clone()).collect();
-        names.sort();
-        names.dedup();
-        assert_eq!(names.len(), choices.len());
-    }
-
-    #[test]
-    fn every_listed_interface_resolves_to_the_address_it_lists() {
-        for choice in list_interfaces() {
-            let iface = LocalInterface::resolve(&choice.name).expect("listed interface resolves");
-            assert_eq!(iface.addr, choice.ipv4);
-        }
-    }
-}
-
 /// A UDP socket bound to the interface's address, with the device pinned. Used for UDP data
 /// streams and as the QUIC endpoint socket. Non-blocking, ready for tokio.
 #[cfg(unix)]
@@ -253,4 +225,32 @@ pub async fn connect_tcp(_host: &str, _port: u16, iface: &LocalInterface) -> io:
             iface.name
         ),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_interface_fails_before_any_socket_is_opened() {
+        let error = LocalInterface::resolve("netsu-no-such-iface0").unwrap_err();
+        assert!(error.to_string().contains("netsu-no-such-iface0"));
+    }
+
+    #[test]
+    fn listed_interfaces_have_unique_names() {
+        let choices = list_interfaces();
+        let mut names: Vec<String> = choices.iter().map(|choice| choice.name.clone()).collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), choices.len());
+    }
+
+    #[test]
+    fn every_listed_interface_resolves_to_the_address_it_lists() {
+        for choice in list_interfaces() {
+            let iface = LocalInterface::resolve(&choice.name).expect("listed interface resolves");
+            assert_eq!(iface.addr, choice.ipv4);
+        }
+    }
 }

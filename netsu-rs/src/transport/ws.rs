@@ -30,8 +30,8 @@ use tokio_tungstenite::{
 
 use crate::error::{NetsuError, Result};
 use crate::protocol::pipe::BytePipe;
-use crate::transport::iface::{LocalInterface, connect_tcp};
 use crate::streams::channel::DataChannel;
+use crate::transport::iface::{LocalInterface, connect_tcp};
 
 /// Default opening-handshake deadline. A peer that completes the TCP handshake
 /// but never answers the HTTP Upgrade (a plain HTTP server, a hung proxy)

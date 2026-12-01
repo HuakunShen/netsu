@@ -131,8 +131,7 @@ async fn connected_quic_pair() -> (
     .unwrap();
     let server = QuicEndpoint::bind_server("127.0.0.1:0".parse().unwrap(), server_config)
         .expect("bind QUIC server endpoint");
-    let client =
-        QuicEndpoint::bind_client(client_config, None).expect("bind QUIC client endpoint");
+    let client = QuicEndpoint::bind_client(client_config, None).expect("bind QUIC client endpoint");
     let server_addr = server.local_addr().unwrap();
     let (server_connection, client_connection) =
         tokio::join!(server.accept(), client.connect(server_addr, "localhost"));

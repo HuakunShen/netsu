@@ -76,12 +76,12 @@ use crate::streams::runner::{
     SharedChannel, SharedCounters, SharedMeter, StreamCounters, next_stream_id, run_receiver,
     run_sender,
 };
+use crate::transport::iface::LocalInterface;
 #[cfg(feature = "quic")]
 use crate::transport::quic::endpoint::{
     DRAIN_TIMEOUT as QUIC_DRAIN_TIMEOUT, STREAMS_TIMEOUT as QUIC_STREAMS_TIMEOUT,
 };
 use crate::transport::tcp::{CONNECT_TIMEOUT, TcpPipe};
-use crate::transport::iface::LocalInterface;
 use crate::transport::udp::{run_udp_receiver, run_udp_sender, udp_client_connect};
 #[cfg(feature = "ws")]
 use crate::transport::ws::{WS_CONNECT_TIMEOUT, WsPipe};
@@ -174,7 +174,10 @@ impl ClientOptions {
     /// The interface named in `interface`, resolved before any socket is opened so an
     /// unknown name fails immediately.
     pub fn resolved_interface(&self) -> Result<Option<LocalInterface>> {
-        self.interface.as_deref().map(LocalInterface::resolve).transpose()
+        self.interface
+            .as_deref()
+            .map(LocalInterface::resolve)
+            .transpose()
     }
 
     /// Rejects contradictory transport-specific options before network I/O.
@@ -1109,8 +1112,7 @@ async fn run_tcp(
     on_interval: Option<Box<dyn FnMut(IntervalReport) + Send>>,
 ) -> Result<TestResult> {
     let local = opts.resolved_interface()?;
-    let control =
-        TcpPipe::connect_on(host, opts.port, CONNECT_TIMEOUT, local.as_ref()).await?;
+    let control = TcpPipe::connect_on(host, opts.port, CONNECT_TIMEOUT, local.as_ref()).await?;
     run_control(control, host, opts, on_interval, local).await
 }
 
@@ -1121,8 +1123,7 @@ async fn run_ws(
     on_interval: Option<Box<dyn FnMut(IntervalReport) + Send>>,
 ) -> Result<TestResult> {
     let local = opts.resolved_interface()?;
-    let control =
-        WsPipe::connect_on(host, opts.port, WS_CONNECT_TIMEOUT, local.as_ref()).await?;
+    let control = WsPipe::connect_on(host, opts.port, WS_CONNECT_TIMEOUT, local.as_ref()).await?;
     run_control(control, host, opts, on_interval, local).await
 }
 
