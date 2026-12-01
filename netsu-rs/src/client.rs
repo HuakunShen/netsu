@@ -184,11 +184,13 @@ impl ClientOptions {
     pub fn validate(&self) -> Result<()> {
         if self.interface.is_some() {
             match self.transport {
+                #[cfg(feature = "iroh")]
                 Transport::Iroh => {
                     return Err(NetsuError::Protocol(
                         "interface selection is not supported for iroh".into(),
                     ));
                 }
+                #[cfg(feature = "webrtc")]
                 Transport::WebRtc => {
                     return Err(NetsuError::Protocol(
                         "interface selection is not supported for WebRTC".into(),

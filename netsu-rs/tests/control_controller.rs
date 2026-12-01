@@ -231,7 +231,11 @@ async fn unreachable_target_fails_with_error_kind() {
     let next = controller
         .start_run(spec(TransportKind::Tcp, port, 1))
         .expect("slot is free");
-    controller.cancel_run(next).expect("cancel succeeds");
+    wait_for(
+        &mut events,
+        |event| matches!(event, ControlEvent::RunFailed { id: failed, .. } if *failed == next),
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

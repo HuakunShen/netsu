@@ -43,7 +43,7 @@ pub fn merge(archive: &mut Vec<RunRecord>, incoming: &[RunRecord]) -> bool {
         }
     }
     if added {
-        archive.sort_by(|a, b| b.started_at_ms.cmp(&a.started_at_ms));
+        archive.sort_by_key(|record| std::cmp::Reverse(record.started_at_ms));
         archive.truncate(HISTORY_LIMIT);
     }
     added

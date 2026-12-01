@@ -21,6 +21,7 @@ export const RunSpecSchema = v.object({
   bandwidth: optionalText,
   len: optionalText,
   signal_url: optionalText,
+  interface: optionalText,
 })
 export type RunSpec = v.InferOutput<typeof RunSpecSchema>
 
