@@ -11,10 +11,8 @@ use gpui_kit::component::description_list::DescriptionList;
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarMenu, SidebarMenuItem};
-use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::status_bar::StatusBar;
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _, TitleBar};
@@ -75,11 +73,6 @@ pub struct AppState {
     page: Page,
     zoom: usize,
     theme: ThemeSetting,
-    glass: bool,
-    /// How opaque the surfaces are while glass is on, from 0.2 to 1.0.
-    surface_opacity: f32,
-    /// The Settings slider for `surface_opacity`, in percent.
-    opacity_slider: Entity<SliderState>,
     /// True while the sidebar is narrow enough to show icons only.
     sidebar_collapsed: bool,
     /// The sidebar's width in pixels, as last dragged.
@@ -92,7 +85,6 @@ pub struct AppState {
     focus: FocusHandle,
     _subscription: Subscription,
     _appearance: Subscription,
-    _opacity: Subscription,
 }
 
 impl AppState {
@@ -101,13 +93,7 @@ impl AppState {
         // While the setting is System, a change in the OS appearance re-applies the theme.
         let appearance = cx.observe_window_appearance(window, |this, window, cx| {
             if this.theme == ThemeSetting::System {
-                apply_look(
-                    ThemeSetting::System,
-                    this.glass,
-                    this.surface_opacity,
-                    window,
-                    cx,
-                );
+                apply_look(ThemeSetting::System, window, cx);
             }
         });
         let focus = cx.focus_handle();
@@ -117,27 +103,7 @@ impl AppState {
             .as_deref()
             .map(settings::load)
             .unwrap_or_default();
-        apply_look(saved.theme, saved.glass, saved.surface_opacity, window, cx);
-        // The slider works in percent. Dragging previews the change; releasing saves it.
-        let opacity_slider = cx.new(|_| {
-            SliderState::new()
-                .min(settings::SURFACE_OPACITY_MIN * 100.0)
-                .max(100.0)
-                .step(5.0)
-                .default_value(saved.surface_opacity * 100.0)
-        });
-        let opacity = cx.subscribe_in(
-            &opacity_slider,
-            window,
-            |this, _, event: &SliderEvent, window, cx| match event {
-                SliderEvent::Change(value) => {
-                    this.apply_surface_opacity(value.end() / 100.0, window, cx)
-                }
-                SliderEvent::Release(value) => {
-                    this.save_surface_opacity(value.end() / 100.0, window, cx)
-                }
-            },
-        );
+        apply_look(saved.theme, window, cx);
         let run = cx.new(|cx| RunPanel::new(store.clone(), window, cx));
         let host = cx.new(|cx| HostPanel::new(store.clone(), window, cx));
         let history = cx.new(|cx| HistoryView::new(store.clone(), cx));
@@ -149,16 +115,12 @@ impl AppState {
             page: Page::Run,
             zoom: DEFAULT_ZOOM,
             theme: saved.theme,
-            glass: saved.glass,
-            surface_opacity: saved.surface_opacity,
-            opacity_slider,
             sidebar_collapsed: false,
             sidebar_width: px(SIDEBAR_DEFAULT),
             settings_path,
             focus,
             _subscription: subscription,
             _appearance: appearance,
-            _opacity: opacity,
         }
     }
 
@@ -168,39 +130,9 @@ impl AppState {
         cx.notify();
     }
 
-    /// Applies a surface opacity (0.2 to 1.0) to the window without saving it: used while the
-    /// slider is dragged.
-    fn apply_surface_opacity(&mut self, value: f32, window: &mut Window, cx: &mut Context<Self>) {
-        self.surface_opacity = settings::clamp_surface_opacity(value);
-        apply_look(self.theme, self.glass, self.surface_opacity, window, cx);
-        cx.notify();
-    }
-
-    /// Applies a surface opacity and saves it, once the slider is released.
-    fn save_surface_opacity(&mut self, value: f32, window: &mut Window, cx: &mut Context<Self>) {
-        self.apply_surface_opacity(value, window, cx);
-        let opacity = self.surface_opacity;
-        if let Some(path) = &self.settings_path {
-            if let Err(error) = settings::update(path, |s| s.surface_opacity = opacity) {
-                eprintln!("netsu-gpui: could not save settings: {error}");
-            }
-        }
-    }
-
-    fn set_glass(&mut self, glass: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.glass = glass;
-        apply_look(self.theme, glass, self.surface_opacity, window, cx);
-        if let Some(path) = &self.settings_path {
-            if let Err(error) = settings::update(path, |s| s.glass = glass) {
-                eprintln!("netsu-gpui: could not save settings: {error}");
-            }
-        }
-        cx.notify();
-    }
-
     fn set_theme(&mut self, theme: ThemeSetting, window: &mut Window, cx: &mut Context<Self>) {
         self.theme = theme;
-        apply_look(theme, self.glass, self.surface_opacity, window, cx);
+        apply_look(theme, window, cx);
         if let Some(path) = &self.settings_path {
             // A failed save keeps the choice for this run; the next start falls back.
             if let Err(error) = settings::update(path, |s| s.theme = theme) {
@@ -289,48 +221,6 @@ impl AppState {
                 cx,
             ))
             .child(card(
-                "Window",
-                v_flex()
-                    .gap_3()
-                    .child(muted(
-                        "Frosted glass lets the desktop show softly through the window. Turn it off if the blur looks wrong on your system.",
-                        cx,
-                    ))
-                    .child(
-                        Switch::new("window-glass")
-                            .checked(self.glass)
-                            .label("Frosted glass background")
-                            .on_change(cx.listener(|this, checked: &bool, window, cx| {
-                                this.set_glass(*checked, window, cx)
-                            })),
-                    )
-                    .child(
-                        muted(
-                            "Surface opacity: how see-through the panels, cards and fields are. 100% is solid.",
-                            cx,
-                        ),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_3()
-                            .items_center()
-                            .child(
-                                div().flex_1().min_w_0().child(
-                                    Slider::new(&self.opacity_slider)
-                                        .horizontal()
-                                        .disabled(!self.glass),
-                                ),
-                            )
-                            .child(
-                                div()
-                                    .w(rems(3.5))
-                                    .text_right()
-                                    .child(format!("{:.0}%", self.surface_opacity * 100.0)),
-                            ),
-                    ),
-                cx,
-            ))
-            .child(card(
                 "Text size",
                 v_flex()
                     .gap_3()
@@ -371,18 +261,12 @@ fn shortcut(keys: &str, label: &str, cx: &App) -> Div {
         .child(muted(label.to_string(), cx))
 }
 
-/// Applies the theme choice and the glass setting to the window. `System` reads the OS
-/// appearance now and on every later change (see the observer in `AppState::new`).
+/// Applies the theme choice to the window. `System` reads the OS appearance now and on
+/// every later change (see the observer in `AppState::new`).
 ///
-/// Every step runs on each call, because `Theme::change` reloads the colours from the
-/// theme file; the glass tint is therefore applied fresh each time and never stacks.
-fn apply_look(
-    theme: ThemeSetting,
-    glass: bool,
-    surface_opacity: f32,
-    window: &mut Window,
-    cx: &mut App,
-) {
+/// The window is opaque and every surface uses the theme's solid colours, so nothing
+/// behind the window shows through.
+fn apply_look(theme: ThemeSetting, window: &mut Window, cx: &mut App) {
     match theme {
         ThemeSetting::System => Theme::sync_system_appearance(Some(window), cx),
         ThemeSetting::Light => Theme::change(ThemeMode::Light, Some(window), cx),
@@ -391,43 +275,29 @@ fn apply_look(
     // Changing the theme resets the corner radii from the theme file, so set them after
     // every change: every control the kit draws (buttons, inputs, tabs) follows `radius`,
     // and our cards follow `radius_lg`.
-    // Theme::update, not a direct write: the kit keeps a second copy of the colours in
-    // `theme.tokens`, and the window root paints from `tokens.background`. Writing only
-    // `colors` left the root opaque, so the blur never showed. The update reconciles both.
     Theme::update(cx, |theme| {
         theme.radius = px(10.);
         theme.radius_lg = px(16.);
-        if glass {
-            // The window background is tinted at the Settings opacity too. A fully clear root
-            // let the bright desktop show straight through the empty areas, which read as far
-            // too transparent. Panels, cards, fields and the sidebar are translucent at the same
-            // setting. Text, borders and accents stay opaque.
-            let colors = &mut theme.colors;
-            colors.background = colors.background.opacity(surface_opacity);
-            colors.sidebar = colors.sidebar.opacity(surface_opacity);
-            colors.title_bar = colors.title_bar.opacity(surface_opacity);
-            // The popover stays solid: it is the dropdown and menu surface, and a dropdown
-            // see-through over the text behind it is unreadable. Cards use group_box instead.
-            colors.group_box = colors.group_box.opacity(surface_opacity);
-            colors.input = colors.input.opacity(surface_opacity);
-            colors.secondary = colors.secondary.opacity(surface_opacity);
-            colors.list = colors.list.opacity(surface_opacity);
-            // The kit paints from these semantic tokens, not from `colors`, so mirror the
-            // tinted values into them (the sidebar, for one, did not follow).
-            theme.tokens.background = theme.colors.background.into();
-            theme.tokens.sidebar = theme.colors.sidebar.into();
-            theme.tokens.title_bar = theme.colors.title_bar.into();
-            theme.tokens.group_box = theme.colors.group_box.into();
-            theme.tokens.input = theme.colors.input.into();
-            theme.tokens.secondary = theme.colors.secondary.into();
-            theme.tokens.list = theme.colors.list.into();
+        // The kit tints some row, table and scrollbar states with alpha. Replace each tint
+        // with the solid colour it makes over the window background, so no surface is
+        // see-through. `overlay` (the dimming behind a modal) stays translucent on purpose.
+        let base = theme.colors.background;
+        let tints = [
+            &mut theme.colors.drop_target,
+            &mut theme.colors.list_active,
+            &mut theme.colors.list_even,
+            &mut theme.colors.list_head,
+            &mut theme.colors.scrollbar,
+            &mut theme.colors.scrollbar_thumb,
+            &mut theme.colors.tab,
+            &mut theme.colors.table_active,
+            &mut theme.colors.table_row_border,
+        ];
+        for tint in tints {
+            *tint = base.blend(*tint);
         }
     });
-    window.set_background_appearance(if glass {
-        WindowBackgroundAppearance::Blurred
-    } else {
-        WindowBackgroundAppearance::Opaque
-    });
+    window.set_background_appearance(WindowBackgroundAppearance::Opaque);
 }
 
 /// What the status bar says about the app right now, and whether it is busy.
@@ -486,12 +356,12 @@ impl Render for AppState {
         );
 
         let collapsed = self.sidebar_collapsed;
-        let width = self.sidebar_width;
         let sidebar = Sidebar::new("nav")
             .collapsible(true)
             .collapsed(collapsed)
-            // Match the panel so the sidebar fills it; collapsed, the kit animates it to icon width.
-            .w(width)
+            // Fill the panel, so the sidebar follows the panel when the window is resized.
+            // Collapsed, the kit renders it at icon width.
+            .w_full()
             .child(
                 SidebarGroup::new("Tests").child(
                     SidebarMenu::new()
@@ -543,9 +413,6 @@ impl Render for AppState {
             .child(div().child(format!("Zoom {:.0}%", ZOOM_STEPS[self.zoom] * 100.0)))
             .child(div().child(format!("netsu {version}")));
 
-        // No background here: the kit's Root paints the window background once, at the
-        // Settings opacity. A second translucent fill on top stacked the alpha, so the body
-        // turned opaque well before the slider reached 100%.
         v_flex()
             .size_full()
             .track_focus(&self.focus)
@@ -592,9 +459,7 @@ impl Render for AppState {
                             resizable_panel()
                                 .size(px(SIDEBAR_DEFAULT))
                                 .size_range(px(SIDEBAR_MIN)..px(SIDEBAR_MAX))
-                                // The icon column sits centred in the panel. The wrapper paints
-                                // nothing: a second translucent fill under the sidebar stacks
-                                // its alpha and turns the glass nearly black.
+                                // The icon column sits centred in the panel.
                                 .child(
                                     h_flex()
                                         .size_full()

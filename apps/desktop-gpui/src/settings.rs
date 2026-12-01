@@ -37,39 +37,11 @@ impl ThemeSetting {
     }
 }
 
-/// The least opacity a surface can be set to. 0 is fully see-through; text and borders stay
-/// opaque at every setting, so text still reads there.
-pub const SURFACE_OPACITY_MIN: f32 = 0.0;
-/// The opacity surfaces start at: see-through, but readable over the frosted window.
-pub const SURFACE_OPACITY_DEFAULT: f32 = 0.6;
-
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settings {
     pub theme: ThemeSetting,
     /// Test targets the user typed or picked, newest first, without duplicates.
     pub recent_hosts: Vec<String>,
-    /// Frosted, see-through window background. On by default; the switch in Settings turns
-    /// it off for platforms or users where the blur looks wrong.
-    pub glass: bool,
-    /// How opaque the panels, cards and fields are, from `SURFACE_OPACITY_MIN` (see-through)
-    /// to 1.0 (solid). It only applies while `glass` is on.
-    pub surface_opacity: f32,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Settings {
-            theme: ThemeSetting::default(),
-            recent_hosts: Vec::new(),
-            glass: true,
-            surface_opacity: SURFACE_OPACITY_DEFAULT,
-        }
-    }
-}
-
-/// Clamps an opacity into the range the settings accept.
-pub fn clamp_surface_opacity(value: f32) -> f32 {
-    value.clamp(SURFACE_OPACITY_MIN, 1.0)
 }
 
 impl Settings {
@@ -120,20 +92,9 @@ pub fn parse(text: &str) -> Settings {
         .and_then(|theme| theme.as_str())
         .and_then(ThemeSetting::parse)
         .unwrap_or_default();
-    let glass = value
-        .get("glass")
-        .and_then(|glass| glass.as_bool())
-        .unwrap_or(true);
-    let surface_opacity = value
-        .get("surface_opacity")
-        .and_then(|opacity| opacity.as_f64())
-        .map(|opacity| clamp_surface_opacity(opacity as f32))
-        .unwrap_or(SURFACE_OPACITY_DEFAULT);
     let mut settings = Settings {
         theme,
         recent_hosts: Vec::new(),
-        glass,
-        surface_opacity,
     };
     if let Some(hosts) = value.get("recent_hosts").and_then(|hosts| hosts.as_array()) {
         // Insert oldest first so the newest entry ends up at the front, applying the
@@ -160,8 +121,6 @@ pub fn save(path: &Path, settings: &Settings) -> std::io::Result<()> {
     let text = serde_json::json!({
         "theme": settings.theme.as_str(),
         "recent_hosts": settings.recent_hosts,
-        "glass": settings.glass,
-        "surface_opacity": settings.surface_opacity,
     })
     .to_string();
     let temporary = path.with_extension("json.tmp");
@@ -282,8 +241,6 @@ mod tests {
         let mut settings = Settings {
             theme: ThemeSetting::Light,
             recent_hosts: vec![],
-            glass: false,
-            surface_opacity: 0.4,
         };
         settings.remember_host("box.local");
         save(&path, &settings).expect("save");
@@ -293,29 +250,10 @@ mod tests {
     }
 
     #[test]
-    fn surface_opacity_defaults_and_stays_in_range() {
-        assert_eq!(Settings::default().surface_opacity, SURFACE_OPACITY_DEFAULT);
-        assert_eq!(parse("{}").surface_opacity, SURFACE_OPACITY_DEFAULT);
-        assert_eq!(parse(r#"{"surface_opacity":0.9}"#).surface_opacity, 0.9);
-        assert_eq!(parse(r#"{"surface_opacity":0.01}"#).surface_opacity, 0.01);
-        assert_eq!(
-            parse(r#"{"surface_opacity":-3}"#).surface_opacity,
-            SURFACE_OPACITY_MIN
-        );
-        assert_eq!(parse(r#"{"surface_opacity":7}"#).surface_opacity, 1.0);
-        assert_eq!(
-            parse(r#"{"surface_opacity":"x"}"#).surface_opacity,
-            SURFACE_OPACITY_DEFAULT
-        );
-    }
-
-    #[test]
-    fn glass_is_on_unless_the_file_turns_it_off() {
-        assert!(Settings::default().glass);
-        assert!(parse("{}").glass);
-        assert!(parse(r#"{"glass":true}"#).glass);
-        assert!(!parse(r#"{"glass":false}"#).glass);
-        assert!(parse(r#"{"glass":"no"}"#).glass);
+    fn old_files_with_removed_keys_still_load() {
+        let settings = parse(r#"{"theme":"dark","glass":false,"surface_opacity":0.4}"#);
+        assert_eq!(settings.theme, ThemeSetting::Dark);
+        assert_eq!(settings, parse(r#"{"theme":"dark"}"#));
     }
 
     #[test]

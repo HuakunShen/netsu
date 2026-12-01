@@ -14,16 +14,14 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _};
 use gpui_kit::*;
 
-/// A titled surface for a group of controls: the kit's fill group box, with a softer edge
-/// for the glass look. Its colour is the group-box colour, which the Settings opacity slider
-/// makes see-through over the frosted window. (The popover colour stays solid, for menus.)
+/// A titled surface for a group of controls: the kit's group-box fill with a solid border.
 pub fn card(title: impl Into<SharedString>, body: impl IntoElement, cx: &App) -> Div {
     let colors = cx.theme().colors;
     v_flex()
         .w_full()
         .rounded(cx.theme().radius_lg)
         .border_1()
-        .border_color(colors.border.opacity(0.6))
+        .border_color(colors.border)
         .bg(colors.group_box)
         .child(
             div()
