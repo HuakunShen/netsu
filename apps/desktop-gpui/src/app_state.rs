@@ -406,7 +406,8 @@ fn apply_look(
             colors.background = colors.background.opacity(0.0);
             colors.sidebar = colors.sidebar.opacity(surface_opacity);
             colors.title_bar = colors.title_bar.opacity(surface_opacity);
-            colors.popover = colors.popover.opacity(surface_opacity);
+            // The popover stays solid: it is the dropdown and menu surface, and a dropdown
+            // see-through over the text behind it is unreadable. Cards use group_box instead.
             colors.group_box = colors.group_box.opacity(surface_opacity);
             colors.input = colors.input.opacity(surface_opacity);
             colors.secondary = colors.secondary.opacity(surface_opacity);
@@ -416,7 +417,6 @@ fn apply_look(
             theme.tokens.background = theme.colors.background.into();
             theme.tokens.sidebar = theme.colors.sidebar.into();
             theme.tokens.title_bar = theme.colors.title_bar.into();
-            theme.tokens.popover = theme.colors.popover.into();
             theme.tokens.group_box = theme.colors.group_box.into();
             theme.tokens.input = theme.colors.input.into();
             theme.tokens.secondary = theme.colors.secondary.into();
@@ -590,13 +590,13 @@ impl Render for AppState {
                             resizable_panel()
                                 .size(px(SIDEBAR_DEFAULT))
                                 .size_range(px(SIDEBAR_MIN)..px(SIDEBAR_MAX))
-                                // The icon column sits centred in the panel, on the same
-                                // colour, so a narrow sidebar leaves no gap beside it.
+                                // The icon column sits centred in the panel. The wrapper paints
+                                // nothing: a second translucent fill under the sidebar stacks
+                                // its alpha and turns the glass nearly black.
                                 .child(
                                     h_flex()
                                         .size_full()
                                         .justify_center()
-                                        .bg(colors.sidebar)
                                         .child(sidebar),
                                 ),
                         )
