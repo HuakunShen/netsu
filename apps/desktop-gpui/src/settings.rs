@@ -37,8 +37,9 @@ impl ThemeSetting {
     }
 }
 
-/// The least opacity a surface can be set to: below this, text stops reading.
-pub const SURFACE_OPACITY_MIN: f32 = 0.2;
+/// The least opacity a surface can be set to. 0 is fully see-through; text and borders stay
+/// opaque at every setting, so text still reads there.
+pub const SURFACE_OPACITY_MIN: f32 = 0.0;
 /// The opacity surfaces start at: see-through, but readable over the frosted window.
 pub const SURFACE_OPACITY_DEFAULT: f32 = 0.6;
 
@@ -296,8 +297,9 @@ mod tests {
         assert_eq!(Settings::default().surface_opacity, SURFACE_OPACITY_DEFAULT);
         assert_eq!(parse("{}").surface_opacity, SURFACE_OPACITY_DEFAULT);
         assert_eq!(parse(r#"{"surface_opacity":0.9}"#).surface_opacity, 0.9);
+        assert_eq!(parse(r#"{"surface_opacity":0.01}"#).surface_opacity, 0.01);
         assert_eq!(
-            parse(r#"{"surface_opacity":0.01}"#).surface_opacity,
+            parse(r#"{"surface_opacity":-3}"#).surface_opacity,
             SURFACE_OPACITY_MIN
         );
         assert_eq!(parse(r#"{"surface_opacity":7}"#).surface_opacity, 1.0);

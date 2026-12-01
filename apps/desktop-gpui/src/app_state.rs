@@ -398,12 +398,12 @@ fn apply_look(
         theme.radius = px(10.);
         theme.radius_lg = px(16.);
         if glass {
-            // The window itself is clear, so the blur is the backdrop. Every panel, card, field
-            // and the sidebar is translucent at the Settings opacity: gpui only lets the blur
-            // show through a translucent layer when nothing translucent sits behind it, so the
-            // window stays clear. Text, borders and accents stay opaque.
+            // The window background is tinted at the Settings opacity too. A fully clear root
+            // let the bright desktop show straight through the empty areas, which read as far
+            // too transparent. Panels, cards, fields and the sidebar are translucent at the same
+            // setting. Text, borders and accents stay opaque.
             let colors = &mut theme.colors;
-            colors.background = colors.background.opacity(0.0);
+            colors.background = colors.background.opacity(surface_opacity);
             colors.sidebar = colors.sidebar.opacity(surface_opacity);
             colors.title_bar = colors.title_bar.opacity(surface_opacity);
             // The popover stays solid: it is the dropdown and menu surface, and a dropdown
@@ -543,10 +543,12 @@ impl Render for AppState {
             .child(div().child(format!("Zoom {:.0}%", ZOOM_STEPS[self.zoom] * 100.0)))
             .child(div().child(format!("netsu {version}")));
 
+        // No background here: the kit's Root paints the window background once, at the
+        // Settings opacity. A second translucent fill on top stacked the alpha, so the body
+        // turned opaque well before the slider reached 100%.
         v_flex()
             .size_full()
             .track_focus(&self.focus)
-            .bg(colors.background)
             .text_color(colors.foreground)
             .text_size(rems(0.875))
             .on_action(
