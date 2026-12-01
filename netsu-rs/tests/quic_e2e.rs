@@ -212,7 +212,7 @@ async fn raw_quic_connection(port: u16) -> (QuicEndpoint, quinn::Connection) {
         ca_path: None,
     })
     .unwrap();
-    let endpoint = QuicEndpoint::bind_client(config).unwrap();
+    let endpoint = QuicEndpoint::bind_client(config, None).unwrap();
     let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     let (connection, _) = endpoint.connect(address, "localhost").await.unwrap();
     (endpoint, connection)

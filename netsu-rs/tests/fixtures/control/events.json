@@ -4,6 +4,7 @@
     "spec": {
       "bandwidth": "5M",
       "duration_secs": 10,
+      "interface": null,
       "len": "128K",
       "parallel": 2,
       "port": 5201,

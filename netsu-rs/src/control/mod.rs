@@ -17,6 +17,7 @@ pub mod hint;
 pub mod snapshot;
 pub mod types;
 
+pub use crate::transport::iface::{InterfaceChoice, list_interfaces as interfaces};
 pub use controller::{Controller, EVENT_CAPACITY};
 pub use defaults::{DEFAULT_SIGNAL_URL, DEFAULT_STUN_URL, parse_stun_urls, signal_url, stun_urls};
 #[cfg(feature = "webrtc")]

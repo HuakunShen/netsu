@@ -54,6 +54,8 @@ enum Cmd {
     /// Serve the token-protected web remote control.
     #[cfg(feature = "web")]
     Web(WebArgs),
+    /// List the network interfaces a client test can be pinned to with --interface.
+    Interfaces,
     /// Open the graphical app (`netsu-desktop`), passing any arguments through.
     Desktop(DesktopArgs),
     /// Upgrade netsu through the channel it was installed from (brew, winget, cargo,
@@ -260,6 +262,10 @@ struct ClientArgs {
     /// iroh only: require a direct path (fail if the connection uses a relay).
     #[arg(long)]
     direct_only: bool,
+    /// Run the test over this network interface, for example `en7`, to pick between Wi-Fi
+    /// and Ethernet. TCP, UDP, WS and QUIC only. `netsu interfaces` lists the names.
+    #[arg(long, value_name = "NAME")]
+    interface: Option<String>,
     /// iroh only: treat HOST as a literal ticket (don't claim a rendez-key code).
     #[arg(long)]
     no_rendezkey: bool,
@@ -295,6 +301,7 @@ async fn main() {
         Cmd::Server(a) => run_server(a).await,
         Cmd::Client(a) => run_client_cmd(a).await,
         Cmd::Desktop(a) => run_desktop(a),
+        Cmd::Interfaces => run_interfaces(),
         Cmd::Update(a) => run_update(a),
         #[cfg(feature = "iroh")]
         Cmd::Mux(a) => mux_cli::run(a).await,
@@ -310,6 +317,21 @@ async fn main() {
         Cmd::Web(a) => run_web(a).await,
     };
     std::process::exit(code);
+}
+
+/// Prints each interface that has an IPv4 address, with its address.
+fn run_interfaces() -> i32 {
+    let choices = netsu::transport::iface::list_interfaces();
+    if choices.is_empty() {
+        eprintln!("netsu interfaces: no interface with an IPv4 address was found");
+        return EXIT_RUNTIME;
+    }
+    let width = choices.iter().map(|choice| choice.name.len()).max().unwrap_or(0);
+    for choice in choices {
+        let note = if choice.loopback { " (loopback)" } else { "" };
+        println!("{:<width$}  {}{note}", choice.name, choice.ipv4);
+    }
+    0
 }
 
 /// Surfaces the library's phase-tagged message (e.g. "server busy") rather than
@@ -963,6 +985,7 @@ async fn run_client_inner(a: ClientArgs) -> Result<(), CliFailure> {
         bandwidth,
         interval: (a.interval > 0).then(|| Duration::from_secs(a.interval as u64)),
         direct_only: a.direct_only,
+        interface: a.interface.clone(),
         #[cfg(feature = "quic")]
         quic: a.quic.then(|| netsu::client::QuicClientOptions {
             insecure: a.quic_insecure,

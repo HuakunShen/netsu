@@ -25,6 +25,7 @@ fn spec(transport: TransportKind, port: u16, duration_secs: u32) -> RunSpec {
         bandwidth: None,
         len: None,
         signal_url: None,
+        interface: None,
     }
 }
 

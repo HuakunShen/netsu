@@ -6,7 +6,7 @@
 //! optional fields into `None`, and then hand the spec to the control layer's own
 //! `validate`, so the desktop app and `netsu web` reject exactly the same input.
 
-use netsu::control::{HostSpec, RunSpec, TransportKind};
+use netsu::control::{HostSpec, InterfaceChoice, RunSpec, TransportKind};
 
 /// The port a spec carries when the transport does not use one.
 const DEFAULT_PORT: u16 = 5201;
@@ -38,6 +38,37 @@ fn optional(text: &str) -> Option<String> {
     }
 }
 
+/// The first entry of the interface picker: no pin, the OS chooses the route.
+pub const AUTOMATIC_INTERFACE: &str = "Automatic (the OS picks the route)";
+
+/// The separator between an interface name and its address in the picker.
+const INTERFACE_SEPARATOR: &str = "  ·  ";
+
+/// One picker row for an interface: its name, then its IPv4 address.
+pub fn interface_label(choice: &InterfaceChoice) -> String {
+    format!("{}{INTERFACE_SEPARATOR}{}", choice.name, choice.ipv4)
+}
+
+/// The picker rows: automatic first, then every interface that has an address.
+pub fn interface_choices(found: &[InterfaceChoice]) -> Vec<String> {
+    std::iter::once(AUTOMATIC_INTERFACE.to_string())
+        .chain(found.iter().map(interface_label))
+        .collect()
+}
+
+/// The interface name a picker row stands for: empty for automatic, otherwise the name
+/// before the separator.
+pub fn interface_name_from_label(label: &str) -> String {
+    if label == AUTOMATIC_INTERFACE {
+        return String::new();
+    }
+    label
+        .split(INTERFACE_SEPARATOR)
+        .next()
+        .unwrap_or_default()
+        .to_string()
+}
+
 /// The raw text of the Run form.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunForm {
@@ -50,6 +81,8 @@ pub struct RunForm {
     pub bandwidth: String,
     pub len: String,
     pub signal_url: String,
+    /// The interface name to run over, or empty for the OS's own route.
+    pub interface: String,
 }
 
 impl Default for RunForm {
@@ -64,11 +97,17 @@ impl Default for RunForm {
             bandwidth: String::new(),
             len: String::new(),
             signal_url: String::new(),
+            interface: String::new(),
         }
     }
 }
 
 impl RunForm {
+    /// Iroh and WebRTC cannot be pinned to an interface; the other transports can.
+    pub fn shows_interface(&self) -> bool {
+        !self.transport.is_code_addressed()
+    }
+
     /// Iroh and WebRTC are addressed by a code, so they have no port.
     pub fn shows_port(&self) -> bool {
         !self.transport.is_code_addressed()
@@ -128,6 +167,11 @@ impl RunForm {
                 None
             },
             len: optional(&self.len),
+            interface: if self.shows_interface() {
+                optional(&self.interface)
+            } else {
+                None
+            },
             signal_url: if self.shows_signal_url() {
                 optional(&self.signal_url)
             } else {
@@ -189,6 +233,33 @@ impl HostForm {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interface_picker_maps_rows_to_names_and_automatic_to_none() {
+        let found = vec![InterfaceChoice {
+            name: "en7".into(),
+            ipv4: "192.168.6.10".parse().unwrap(),
+            loopback: false,
+        }];
+        let rows = interface_choices(&found);
+        assert_eq!(rows[0], AUTOMATIC_INTERFACE);
+        assert_eq!(interface_name_from_label(&rows[0]), "");
+        assert_eq!(interface_name_from_label(&rows[1]), "en7");
+    }
+
+    #[test]
+    fn interface_is_carried_into_the_spec_only_for_socket_transports() {
+        let tcp = RunForm {
+            interface: "en0".into(),
+            ..run_form(TransportKind::Tcp)
+        };
+        assert_eq!(tcp.to_spec().unwrap().interface.as_deref(), Some("en0"));
+        let iroh = RunForm {
+            interface: "en0".into(),
+            ..run_form(TransportKind::Iroh)
+        };
+        assert_eq!(iroh.to_spec().unwrap().interface, None);
+    }
 
     fn run_form(transport: TransportKind) -> RunForm {
         RunForm {

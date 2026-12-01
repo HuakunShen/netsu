@@ -60,6 +60,7 @@ fn run_spec() -> RunSpec {
         bandwidth: Some("5M".into()),
         len: Some("128K".into()),
         signal_url: None,
+        interface: None,
     }
 }
 

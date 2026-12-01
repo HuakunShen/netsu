@@ -68,6 +68,7 @@ mod tests {
                 bandwidth: None,
                 len: None,
                 signal_url: None,
+                interface: None,
             },
             started_at_ms,
             outcome: RunOutcome::Failed {

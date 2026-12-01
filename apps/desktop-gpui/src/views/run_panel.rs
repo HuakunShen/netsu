@@ -15,7 +15,7 @@ use netsu::format::format_bytes;
 
 use std::path::PathBuf;
 
-use crate::form::RunForm;
+use crate::form::{AUTOMATIC_INTERFACE, RunForm, interface_choices, interface_name_from_label};
 use crate::present::{
     current_mbps, gauge_max_mbps, history_row, run_headline, run_progress_percent, summary_rows,
 };
@@ -46,9 +46,14 @@ pub struct RunPanel {
     /// The searchable list of known hosts (SSH aliases, then recent targets). Picking one
     /// fills the Host field; the field stays free-typed for anything else.
     host_pick: Entity<SelectState<SearchableVec<String>>>,
+    /// The interface to run over, or empty for the OS's own route.
+    interface: String,
+    /// The network interfaces found when the page opened (Wi-Fi, Ethernet and so on).
+    interface_pick: Entity<SelectState<SearchableVec<String>>>,
     settings_path: Option<PathBuf>,
     _subscription: Subscription,
     _pick_subscription: Subscription,
+    _interface_subscription: Subscription,
 }
 
 /// The entries of the host picker: SSH aliases first, then recent targets not already listed.
@@ -90,10 +95,27 @@ impl RunPanel {
                 }
             },
         );
+        let interfaces = interface_choices(&netsu::control::interfaces());
+        let interface_pick = cx.new(|cx| {
+            SelectState::new(SearchableVec::new(interfaces), None, window, cx)
+        });
+        let interface_subscription = cx.subscribe_in(
+            &interface_pick,
+            window,
+            |this, _, event: &SelectEvent<SearchableVec<String>>, _window, cx| {
+                if let SelectEvent::Confirm(Some(label)) = event {
+                    this.interface = interface_name_from_label(label);
+                    cx.notify();
+                }
+            },
+        );
         Self {
             store,
             transport: defaults.transport,
             reverse: defaults.reverse,
+            interface: defaults.interface,
+            interface_pick,
+            _interface_subscription: interface_subscription,
             target: new_input("Host name or IP", &defaults.target, window, cx),
             port: new_input("5201", &defaults.port, window, cx),
             duration: new_input("10", &defaults.duration_secs, window, cx),
@@ -121,6 +143,7 @@ impl RunPanel {
             bandwidth: value_of(&self.bandwidth, cx),
             len: value_of(&self.len, cx),
             signal_url: value_of(&self.signal_url, cx),
+            interface: self.interface.clone(),
         }
     }
 
@@ -195,6 +218,15 @@ impl Render for RunPanel {
                 ),
                 cx,
             ));
+        if form.shows_interface() {
+            config = config.child(field(
+                "Network interface",
+                Select::new(&self.interface_pick)
+                    .placeholder(AUTOMATIC_INTERFACE)
+                    .w_full(),
+                cx,
+            ));
+        }
         if form.shows_port() {
             config = config.child(field("Port", Input::new(&self.port), cx));
         }
@@ -284,9 +316,14 @@ impl Render for RunPanel {
                                     .child(big_number(run_headline(&snapshot)))
                                     .child(muted(
                                         format!(
-                                            "{} to {}, {} s",
+                                            "{} to {}{}, {} s",
                                             run.spec.transport,
                                             run.spec.target,
+                                            run.spec
+                                                .interface
+                                                .as_deref()
+                                                .map(|name| format!(" via {name}"))
+                                                .unwrap_or_default(),
                                             run.spec.duration_secs
                                         ),
                                         cx,

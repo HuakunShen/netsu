@@ -419,6 +419,7 @@ async fn run_spec(
         parallel: spec.parallel,
         len: spec.len.as_deref().map(parse_len).transpose()?,
         bandwidth: spec.bandwidth.as_deref().map(parse_bandwidth).transpose()?,
+        interface: spec.interface.clone(),
         ..ClientOptions::default()
     };
 

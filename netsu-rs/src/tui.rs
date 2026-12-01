@@ -283,6 +283,10 @@ struct Cross {
     /// Holds the host's rendez-key code (iroh) or a `host:port` (sockets).
     code_input: String,
     reverse: bool,
+    /// Index into the interface picker: 0 is automatic, `n` picks `interfaces[n - 1]`.
+    interface_sel: usize,
+    /// Interfaces with an IPv4 address, listed when the screen opens.
+    interfaces: Vec<netsu::control::InterfaceChoice>,
     #[cfg(feature = "webrtc")]
     signal_url: String,
     #[cfg(feature = "webrtc")]
@@ -327,6 +331,8 @@ impl Cross {
             join_focus: JoinFocus::Transport,
             code_input: String::new(),
             reverse: false,
+            interface_sel: 0,
+            interfaces: netsu::control::interfaces(),
             #[cfg(feature = "webrtc")]
             signal_url,
             #[cfg(feature = "webrtc")]
@@ -344,6 +350,32 @@ impl Cross {
     /// The transport the joiner picked (shares the same list as hosting).
     fn join_mode(&self) -> XportMode {
         self.host_modes[self.join_sel.min(self.host_modes.len() - 1)]
+    }
+
+    /// The interface the join will run over, or `None` for the OS's own route. Code-addressed
+    /// transports (iroh, WebRTC) never carry one, because they cannot be pinned.
+    fn selected_interface(&self) -> Option<String> {
+        if !self.join_mode().needs_host() {
+            return None;
+        }
+        self.interface_sel
+            .checked_sub(1)
+            .and_then(|index| self.interfaces.get(index))
+            .map(|choice| choice.name.clone())
+    }
+
+    /// The Options row's label for the interface: automatic, or the picked name and address.
+    fn interface_label(&self) -> String {
+        match self.interface_sel.checked_sub(1).and_then(|i| self.interfaces.get(i)) {
+            Some(choice) => format!("{} {}", choice.name, choice.ipv4),
+            None => "automatic".to_string(),
+        }
+    }
+
+    /// Moves to the next interface, wrapping back to automatic after the last one.
+    fn cycle_interface(&mut self) {
+        self.interface_sel = (self.interface_sel + 1) % (self.interfaces.len() + 1);
+        self.form_error.clear();
     }
 
     fn transport_config(&self, mode: XportMode) -> Result<CrossTransportConfig, String> {
@@ -1218,6 +1250,9 @@ impl App {
             KeyCode::Char(' ') if self.cross.join_focus == JoinFocus::Options => {
                 self.cross.reverse = !self.cross.reverse;
             }
+            KeyCode::Char('i') if self.cross.join_focus == JoinFocus::Options => {
+                self.cross.cycle_interface();
+            }
             KeyCode::Char(c)
                 if self.cross.join_focus == JoinFocus::Target
                     && !c.is_whitespace()
@@ -1284,6 +1319,7 @@ impl App {
                     input,
                     self.duration_s,
                     self.cross.reverse,
+                    self.cross.selected_interface(),
                     transport_config,
                     tx,
                 );
@@ -1729,17 +1765,27 @@ impl App {
         } else {
             "off (client sends)"
         };
+        let mut option_spans = vec![
+            Span::styled(
+                format!("duration {}s", self.duration_s),
+                Style::new().fg(T.text),
+            ),
+            Span::raw("      "),
+            Span::styled(format!("reverse {rev}"), Style::new().fg(T.peach)),
+        ];
+        let options_title = if socket {
+            option_spans.push(Span::raw("      "));
+            option_spans.push(Span::styled(
+                format!("interface {}", self.cross.interface_label()),
+                Style::new().fg(T.peach),
+            ));
+            "options  (←/→ duration, space reverse, i interface)"
+        } else {
+            "options  (←/→ duration, space reverse)"
+        };
         f.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(
-                    format!("duration {}s", self.duration_s),
-                    Style::new().fg(T.text),
-                ),
-                Span::raw("      "),
-                Span::styled(format!("reverse {rev}"), Style::new().fg(T.peach)),
-            ]))
-            .block(form_block(
-                "options  (←/→ duration, space reverse)",
+            Paragraph::new(Line::from(option_spans)).block(form_block(
+                options_title,
                 self.cross.join_focus == JoinFocus::Options,
             )),
             opts_area,
@@ -1766,6 +1812,7 @@ impl App {
                 ("tab", "next field"),
                 ("←/→", "duration"),
                 ("space", "reverse"),
+                ("i", "interface"),
                 ("enter", "join"),
                 ("esc", "back"),
             ],
@@ -2197,6 +2244,7 @@ fn spawn_join(
     input: String,
     duration_s: u64,
     reverse: bool,
+    interface: Option<String>,
     transport_config: CrossTransportConfig,
     tx: UnboundedSender<UiMsg>,
 ) {
@@ -2326,6 +2374,7 @@ fn spawn_join(
             };
         opts.transport = transport;
         opts.udp = udp;
+        opts.interface = interface;
         let summary = match run_client(&host, opts, Some(on_interval)).await {
             Ok(r) => Summary {
                 title: "test complete".into(),

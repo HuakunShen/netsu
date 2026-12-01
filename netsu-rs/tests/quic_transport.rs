@@ -131,7 +131,8 @@ async fn connected_quic_pair() -> (
     .unwrap();
     let server = QuicEndpoint::bind_server("127.0.0.1:0".parse().unwrap(), server_config)
         .expect("bind QUIC server endpoint");
-    let client = QuicEndpoint::bind_client(client_config).expect("bind QUIC client endpoint");
+    let client =
+        QuicEndpoint::bind_client(client_config, None).expect("bind QUIC client endpoint");
     let server_addr = server.local_addr().unwrap();
     let (server_connection, client_connection) =
         tokio::join!(server.accept(), client.connect(server_addr, "localhost"));
@@ -454,7 +455,7 @@ async fn connect_to_unused_udp_port_times_out_in_quic_handshake_phase() {
         ca_path: None,
     })
     .unwrap();
-    let endpoint = QuicEndpoint::bind_client(config).unwrap();
+    let endpoint = QuicEndpoint::bind_client(config, None).unwrap();
     let started = std::time::Instant::now();
     let error = endpoint
         .connect(unused_addr, "localhost")

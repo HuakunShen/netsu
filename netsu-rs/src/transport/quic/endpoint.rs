@@ -4,6 +4,7 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use crate::error::{NetsuError, Result, SetupPhase};
+use crate::transport::iface::{LocalInterface, bind_udp};
 
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub const STREAMS_TIMEOUT: Duration = Duration::from_secs(10);
@@ -31,11 +32,27 @@ impl QuicEndpoint {
         Ok(Self { endpoint })
     }
 
-    /// Bind an ephemeral IPv4 client endpoint and install its explicit TLS mode.
-    pub fn bind_client(config: quinn::ClientConfig) -> Result<Self> {
-        let address = SocketAddr::from(([0, 0, 0, 0], 0));
-        let mut endpoint = quinn::Endpoint::client(address)
-            .map_err(|error| setup_error(SetupPhase::Bind, error.to_string()))?;
+    /// Bind an ephemeral IPv4 client endpoint and install its explicit TLS mode. With
+    /// `iface` set, the endpoint's socket is pinned to that interface.
+    pub fn bind_client(
+        config: quinn::ClientConfig,
+        iface: Option<&LocalInterface>,
+    ) -> Result<Self> {
+        let mut endpoint = match iface {
+            None => {
+                let address = SocketAddr::from(([0, 0, 0, 0], 0));
+                quinn::Endpoint::client(address)
+            }
+            Some(iface) => {
+                let socket = bind_udp(iface)
+                    .map_err(|error| setup_error(SetupPhase::Bind, error.to_string()))?;
+                let runtime = quinn::default_runtime().ok_or_else(|| {
+                    setup_error(SetupPhase::Bind, "no async runtime for QUIC".to_string())
+                })?;
+                quinn::Endpoint::new(quinn::EndpointConfig::default(), None, socket, runtime)
+            }
+        }
+        .map_err(|error| setup_error(SetupPhase::Bind, error.to_string()))?;
         endpoint.set_default_client_config(config);
         Ok(Self { endpoint })
     }

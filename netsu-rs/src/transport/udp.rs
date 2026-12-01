@@ -18,6 +18,7 @@ use tokio::sync::watch;
 use crate::error::{NetsuError, Result};
 use crate::stats::JitterTracker;
 use crate::streams::runner::{SharedCounters, SharedMeter};
+use crate::transport::iface::{LocalInterface, bind_udp};
 
 /// iperf3 stream-setup magic values, as **raw wire bytes** (not integers).
 ///
@@ -216,8 +217,15 @@ pub async fn probe_max_udp_send_len(requested: usize) -> usize {
 /// Client side of iperf3's UDP stream setup: send the hello from a fresh
 /// socket, wait for the reply (accepting the legacy value), then `connect()` so
 /// the kernel pins the 4-tuple. 5s timeout, no retry (matches iperf3).
-pub async fn udp_client_connect(host: &str, port: u16) -> Result<UdpSocket> {
-    let sock = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
+pub async fn udp_client_connect(
+    host: &str,
+    port: u16,
+    iface: Option<&LocalInterface>,
+) -> Result<UdpSocket> {
+    let sock = match iface {
+        Some(iface) => UdpSocket::from_std(bind_udp(iface)?)?,
+        None => UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await?,
+    };
     sock.connect((host, port)).await?;
     sock.send(&UDP_CONNECT_MSG).await?;
 

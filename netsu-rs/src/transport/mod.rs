@@ -3,6 +3,7 @@
 //! payload channel. UDP is packet-based and does not use those traits — see
 //! [`udp`].
 
+pub mod iface;
 #[cfg(feature = "iroh")]
 pub mod iroh;
 #[cfg(feature = "quic")]

@@ -74,7 +74,10 @@ pub fn history_row(record: &RunRecord) -> HistoryRow {
     HistoryRow {
         time: format_time(record.started_at_ms),
         transport: record.spec.transport.to_string(),
-        target: record.spec.target.clone(),
+        target: match &record.spec.interface {
+            Some(name) => format!("{} via {name}", record.spec.target),
+            None => record.spec.target.clone(),
+        },
         direction: direction.to_string(),
         rate,
         outcome,
@@ -233,6 +236,7 @@ mod tests {
             bandwidth: None,
             len: None,
             signal_url: None,
+            interface: None,
         }
     }
 

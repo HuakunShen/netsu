@@ -81,6 +81,7 @@ use crate::transport::quic::endpoint::{
     DRAIN_TIMEOUT as QUIC_DRAIN_TIMEOUT, STREAMS_TIMEOUT as QUIC_STREAMS_TIMEOUT,
 };
 use crate::transport::tcp::{CONNECT_TIMEOUT, TcpPipe};
+use crate::transport::iface::LocalInterface;
 use crate::transport::udp::{run_udp_receiver, run_udp_sender, udp_client_connect};
 #[cfg(feature = "ws")]
 use crate::transport::ws::{WS_CONNECT_TIMEOUT, WsPipe};
@@ -135,6 +136,10 @@ pub struct ClientOptions {
     /// iroh only: bind a direct-only endpoint (no relay/discovery) and fail the
     /// run if the selected path is a relay. Ignored by TCP/UDP/WS.
     pub direct_only: bool,
+    /// Name of the network interface to run the test over (for example `en7`), or `None`
+    /// to let the OS choose the route. Honoured by TCP, UDP, WS and native QUIC; iroh and
+    /// WebRTC reject it. See [`crate::transport::iface`].
+    pub interface: Option<String>,
     /// Native QUIC-only trust configuration.
     #[cfg(feature = "quic")]
     pub quic: Option<QuicClientOptions>,
@@ -156,6 +161,7 @@ impl Default for ClientOptions {
             bandwidth: None,
             interval: Some(Duration::from_secs(1)),
             direct_only: false,
+            interface: None,
             #[cfg(feature = "quic")]
             quic: None,
             #[cfg(feature = "webrtc")]
@@ -165,8 +171,29 @@ impl Default for ClientOptions {
 }
 
 impl ClientOptions {
+    /// The interface named in `interface`, resolved before any socket is opened so an
+    /// unknown name fails immediately.
+    pub fn resolved_interface(&self) -> Result<Option<LocalInterface>> {
+        self.interface.as_deref().map(LocalInterface::resolve).transpose()
+    }
+
     /// Rejects contradictory transport-specific options before network I/O.
     pub fn validate(&self) -> Result<()> {
+        if self.interface.is_some() {
+            match self.transport {
+                Transport::Iroh => {
+                    return Err(NetsuError::Protocol(
+                        "interface selection is not supported for iroh".into(),
+                    ));
+                }
+                Transport::WebRtc => {
+                    return Err(NetsuError::Protocol(
+                        "interface selection is not supported for WebRTC".into(),
+                    ));
+                }
+                _ => {}
+            }
+        }
         #[cfg(feature = "quic")]
         {
             if self.transport == Transport::Quic {
@@ -471,6 +498,8 @@ struct Session {
     params: TestParams,
     interval: Option<Duration>,
     on_interval: Option<Box<dyn FnMut(IntervalReport) + Send>>,
+    /// The interface this session's TCP, WS and UDP data sockets are pinned to, if any.
+    local: Option<LocalInterface>,
 
     /// The iroh connection whose bi-streams carry this session's data streams.
     /// `Some` only for `Transport::Iroh`; `open_stream` opens data streams on
@@ -531,6 +560,7 @@ impl Session {
             params,
             interval,
             on_interval,
+            local: None,
             #[cfg(feature = "iroh")]
             iroh_connection: None,
             #[cfg(feature = "quic")]
@@ -676,7 +706,7 @@ impl Session {
             // The UDP hello must go out now (on CREATE_STREAMS) — the server is
             // waiting for it. A reverse-mode stream's receiver takes the socket
             // immediately; a forward-mode stream holds it until start_running.
-            let socket = udp_client_connect(&self.host, self.port).await?;
+            let socket = udp_client_connect(&self.host, self.port, self.local.as_ref()).await?;
             if self.params.reverse {
                 let task = tokio::spawn(run_udp_receiver(
                     socket,
@@ -691,7 +721,9 @@ impl Session {
         } else {
             let channel = match self.transport {
                 #[cfg(feature = "ws")]
-                Transport::Ws => open_ws_stream(&self.host, self.port, &self.cookie).await?,
+                Transport::Ws => {
+                    open_ws_stream(&self.host, self.port, &self.cookie, self.local.as_ref()).await?
+                }
                 #[cfg(feature = "iroh")]
                 Transport::Iroh => {
                     let conn = self.iroh_connection.as_ref().ok_or_else(|| {
@@ -717,7 +749,10 @@ impl Session {
                     Box::new(peer.open_payload(self.streams.len()).await?)
                         as Box<dyn crate::streams::channel::DataChannel>
                 }
-                Transport::Tcp => open_tcp_stream(&self.host, self.port, &self.cookie).await?,
+                Transport::Tcp => {
+                    open_tcp_stream(&self.host, self.port, &self.cookie, self.local.as_ref())
+                        .await?
+                }
             };
             let channel: SharedChannel = Arc::new(Mutex::new(channel));
             let task = if self.params.reverse {
@@ -1073,8 +1108,10 @@ async fn run_tcp(
     opts: ClientOptions,
     on_interval: Option<Box<dyn FnMut(IntervalReport) + Send>>,
 ) -> Result<TestResult> {
-    let control = TcpPipe::connect(host, opts.port, CONNECT_TIMEOUT).await?;
-    run_control(control, host, opts, on_interval).await
+    let local = opts.resolved_interface()?;
+    let control =
+        TcpPipe::connect_on(host, opts.port, CONNECT_TIMEOUT, local.as_ref()).await?;
+    run_control(control, host, opts, on_interval, local).await
 }
 
 #[cfg(feature = "ws")]
@@ -1083,8 +1120,10 @@ async fn run_ws(
     opts: ClientOptions,
     on_interval: Option<Box<dyn FnMut(IntervalReport) + Send>>,
 ) -> Result<TestResult> {
-    let control = WsPipe::connect(host, opts.port, WS_CONNECT_TIMEOUT).await?;
-    run_control(control, host, opts, on_interval).await
+    let local = opts.resolved_interface()?;
+    let control =
+        WsPipe::connect_on(host, opts.port, WS_CONNECT_TIMEOUT, local.as_ref()).await?;
+    run_control(control, host, opts, on_interval, local).await
 }
 
 /// Builds the session and drives the (transport-agnostic) control loop over
@@ -1096,6 +1135,7 @@ async fn run_control<C: BytePipe>(
     host: &str,
     opts: ClientOptions,
     on_interval: Option<Box<dyn FnMut(IntervalReport) + Send>>,
+    local: Option<LocalInterface>,
 ) -> Result<TestResult> {
     let cookie = make_cookie();
     let cookie_bytes = cookie_to_bytes(&cookie);
@@ -1110,6 +1150,7 @@ async fn run_control<C: BytePipe>(
         opts.interval,
         on_interval,
     );
+    session.local = local;
     let outcome = session.run_loop(&mut control).await;
     session.teardown().await;
     control.close().await;
@@ -1217,8 +1258,9 @@ async fn open_tcp_stream(
     host: &str,
     port: u16,
     cookie: &[u8; COOKIE_SIZE],
+    local: Option<&LocalInterface>,
 ) -> Result<Box<dyn crate::streams::channel::DataChannel>> {
-    let mut pipe = TcpPipe::connect(host, port, CONNECT_TIMEOUT).await?;
+    let mut pipe = TcpPipe::connect_on(host, port, CONNECT_TIMEOUT, local).await?;
     pipe.write_all(cookie).await?;
     let channel = pipe.into_data_channel()?;
     Ok(Box::new(channel))
@@ -1229,8 +1271,9 @@ async fn open_ws_stream(
     host: &str,
     port: u16,
     cookie: &[u8; COOKIE_SIZE],
+    local: Option<&LocalInterface>,
 ) -> Result<Box<dyn crate::streams::channel::DataChannel>> {
-    let mut pipe = WsPipe::connect(host, port, WS_CONNECT_TIMEOUT).await?;
+    let mut pipe = WsPipe::connect_on(host, port, WS_CONNECT_TIMEOUT, local).await?;
     pipe.write_all(cookie).await?;
     let channel = pipe.into_data_channel()?;
     Ok(Box::new(channel))
@@ -1281,7 +1324,8 @@ async fn run_quic(
         ));
     }
 
-    let endpoint = QuicEndpoint::bind_client(client_config)?;
+    let local = opts.resolved_interface()?;
+    let endpoint = QuicEndpoint::bind_client(client_config, local.as_ref())?;
     let deadline = tokio::time::Instant::now() + QUIC_CONNECT_TIMEOUT;
     let mut last_error = None;
     let mut connected = None;

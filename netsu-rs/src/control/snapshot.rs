@@ -175,6 +175,7 @@ mod tests {
             bandwidth: None,
             len: None,
             signal_url: None,
+            interface: None,
         }
     }
 

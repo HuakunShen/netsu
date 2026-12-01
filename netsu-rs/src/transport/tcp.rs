@@ -28,6 +28,7 @@ use tokio::net::TcpStream;
 
 use crate::error::{NetsuError, Result};
 use crate::protocol::pipe::BytePipe;
+use crate::transport::iface::{LocalInterface, connect_tcp};
 use crate::streams::channel::DataChannel;
 
 /// Default connect deadline. The TypeScript implementation shipped without
@@ -61,7 +62,24 @@ impl TcpPipe {
     /// and the TCP handshake — an unreachable host errors out rather than
     /// hanging forever.
     pub async fn connect(host: &str, port: u16, timeout: Duration) -> Result<TcpPipe> {
-        let stream = tokio::time::timeout(timeout, TcpStream::connect((host, port)))
+        Self::connect_on(host, port, timeout, None).await
+    }
+
+    /// Like [`connect`](Self::connect), but when `iface` is set the connection leaves through
+    /// that interface (see [`crate::transport::iface`]).
+    pub async fn connect_on(
+        host: &str,
+        port: u16,
+        timeout: Duration,
+        iface: Option<&LocalInterface>,
+    ) -> Result<TcpPipe> {
+        let connect = async {
+            match iface {
+                None => TcpStream::connect((host, port)).await,
+                Some(iface) => connect_tcp(host, port, iface).await,
+            }
+        };
+        let stream = tokio::time::timeout(timeout, connect)
             .await
             .map_err(|_| NetsuError::Timeout)??;
         stream.set_nodelay(true)?;

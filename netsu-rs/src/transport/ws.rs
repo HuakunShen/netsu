@@ -24,10 +24,13 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::error::ProtocolError;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, accept_async, connect_async};
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream, accept_async, client_async_tls_with_config, connect_async,
+};
 
 use crate::error::{NetsuError, Result};
 use crate::protocol::pipe::BytePipe;
+use crate::transport::iface::{LocalInterface, connect_tcp};
 use crate::streams::channel::DataChannel;
 
 /// Default opening-handshake deadline. A peer that completes the TCP handshake
@@ -64,8 +67,30 @@ impl WsPipe<MaybeTlsStream<TcpStream>> {
     /// the whole connect-and-upgrade so an unresponsive peer errors out rather
     /// than hanging.
     pub async fn connect(host: &str, port: u16, handshake_timeout: Duration) -> Result<Self> {
+        Self::connect_on(host, port, handshake_timeout, None).await
+    }
+
+    /// Like [`connect`](Self::connect), but when `iface` is set the TCP connection leaves
+    /// through that interface before the WebSocket upgrade runs over it.
+    pub async fn connect_on(
+        host: &str,
+        port: u16,
+        handshake_timeout: Duration,
+        iface: Option<&LocalInterface>,
+    ) -> Result<Self> {
         let url = format!("ws://{host}:{port}/");
-        let (ws, _resp) = tokio::time::timeout(handshake_timeout, connect_async(url))
+        let handshake = async {
+            match iface {
+                None => connect_async(url).await,
+                Some(iface) => {
+                    let stream = connect_tcp(host, port, iface)
+                        .await
+                        .map_err(tokio_tungstenite::tungstenite::Error::Io)?;
+                    client_async_tls_with_config(url, stream, None, None).await
+                }
+            }
+        };
+        let (ws, _resp) = tokio::time::timeout(handshake_timeout, handshake)
             .await
             .map_err(|_| NetsuError::Timeout)?
             .map_err(|e| NetsuError::Protocol(format!("ws connect: {e}")))?;

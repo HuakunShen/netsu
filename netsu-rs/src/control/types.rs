@@ -117,12 +117,26 @@ pub struct RunSpec {
     /// webrtc only. Defaults to [`super::defaults::signal_url`].
     #[serde(default)]
     pub signal_url: Option<String>,
+    /// Network interface to run over, for example `en7`. `None` lets the OS pick the route.
+    /// Not supported by iroh or webrtc. See [`crate::transport::iface`].
+    #[serde(default)]
+    pub interface: Option<String>,
 }
 
 impl RunSpec {
     /// Rejects a spec the control layer cannot execute, before any I/O.
     pub fn validate(&self) -> Result<(), ControlError> {
         validate_target(&self.target)?;
+        if let Some(name) = &self.interface {
+            if name.trim().is_empty() {
+                return Err(ControlError::invalid_spec("interface name is empty"));
+            }
+            if matches!(self.transport, TransportKind::Iroh | TransportKind::Webrtc) {
+                return Err(ControlError::invalid_spec(
+                    "interface selection is not supported for iroh or webrtc",
+                ));
+            }
+        }
         if !(MIN_DURATION_SECS..=MAX_DURATION_SECS).contains(&self.duration_secs) {
             return Err(ControlError::invalid_spec(format!(
                 "duration must be {MIN_DURATION_SECS} to {MAX_DURATION_SECS} seconds"
@@ -455,7 +469,22 @@ mod tests {
             bandwidth: None,
             len: None,
             signal_url: None,
+            interface: None,
         }
+    }
+
+    #[test]
+    fn interface_is_accepted_for_socket_transports_and_refused_otherwise() {
+        let mut spec = sample_run();
+        spec.interface = Some("en7".into());
+        assert!(spec.validate().is_ok());
+        spec.transport = TransportKind::Udp;
+        assert!(spec.validate().is_ok());
+        spec.transport = TransportKind::Iroh;
+        let error = spec.validate().unwrap_err().to_string();
+        assert!(error.contains("interface"), "{error}");
+        spec.transport = TransportKind::Webrtc;
+        assert!(spec.validate().is_err());
     }
 
     #[test]
