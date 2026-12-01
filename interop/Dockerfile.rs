@@ -11,7 +11,7 @@
 FROM rust:1-alpine AS build
 RUN apk add --no-cache musl-dev
 WORKDIR /src
-COPY netsu-rs/Cargo.toml netsu-rs/Cargo.lock ./
+COPY netsu-rs/Cargo.toml netsu-rs/Cargo.lock netsu-rs/build.rs ./
 COPY netsu-rs/src ./src
 # The manifest declares `[[example]] kbm-demo` (feature-gated), so cargo needs
 # the example sources present to even parse Cargo.toml — copy them though they

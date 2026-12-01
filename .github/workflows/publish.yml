@@ -83,7 +83,8 @@ jobs:
             fi
             echo "cargo test failed on attempt $attempt; retrying"
           done
-      - run: cargo publish
+      # --allow-dirty: web-dist is generated and git-ignored, but shipped on purpose.
+      - run: cargo publish --allow-dirty
         working-directory: netsu-rs
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
