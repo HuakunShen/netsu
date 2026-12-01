@@ -1,6 +1,6 @@
 {
   "name": "@hk/netsu",
-  "version": "0.2.8",
+  "version": "0.3.0",
   "license": "MIT",
   "exports": "./src/index.ts"
 }
