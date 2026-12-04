@@ -14,6 +14,10 @@
 name: desktop-release
 
 on:
+  # A push to desktop-signing runs the preflight (no publish inputs, so nothing is attached).
+  push:
+    branches:
+      - desktop-signing
   workflow_dispatch:
     inputs:
       tag:
