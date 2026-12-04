@@ -1,0 +1,190 @@
+# The signed macOS desktop app. Builds netsu.app, signs it with a Developer ID Application
+# certificate, notarizes and staples it, verifies it the way Gatekeeper does, and writes
+# netsu-desktop-<version>-aarch64-apple-darwin.zip.
+#
+# publish=false is the preflight: the same build, sign, notarize and verify path, but the
+# zip is only kept as a workflow artifact and nothing is attached to the release. Run it
+# first; a failure here never touches a release.
+#
+# publish=true attaches the zip to the GitHub release for the tag. Run it after
+# `publish.yml` has created that release.
+#
+# The job refuses to run without every APPLE_* secret, so an unsigned build can never be
+# attached by mistake.
+name: desktop-release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag, for example v0.3.0
+        required: true
+        type: string
+      publish:
+        description: Attach the signed zip to the release (false runs the preflight only)
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: desktop-release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  macos:
+    name: Sign and notarize the macOS app
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Build only the commit the release tag points to
+        # The app must be built from the same code the release tag names. A preflight
+        # (publish=false) may build any ref, so only the publish path is checked.
+        if: ${{ inputs.publish }}
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          TAG_COMMIT="$(git rev-parse "$TAG^{commit}")"
+          HEAD_COMMIT="$(git rev-parse HEAD)"
+          if [ "$TAG_COMMIT" != "$HEAD_COMMIT" ]; then
+            echo "::error::$TAG points to $TAG_COMMIT but this run built $HEAD_COMMIT; run it from the tag's commit"
+            exit 1
+          fi
+
+      - name: Require the Apple Developer ID configuration
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_NOTARY_API_KEY_P8_BASE64: ${{ secrets.APPLE_NOTARY_API_KEY_P8_BASE64 }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          missing=0
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY \
+                      APPLE_NOTARY_API_KEY_P8_BASE64 APPLE_NOTARY_KEY_ID \
+                      APPLE_NOTARY_ISSUER_ID APPLE_TEAM_ID; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::required Apple signing secret $name is empty"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            echo "::error::refusing to build an unsigned desktop app"
+            exit 1
+          fi
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop-gpui -> target
+
+      - name: Import the Developer ID certificate and API key
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_NOTARY_API_KEY_P8_BASE64: ${{ secrets.APPLE_NOTARY_API_KEY_P8_BASE64 }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+        run: |
+          set -euo pipefail
+          KEYS="$RUNNER_TEMP/private_keys"
+          mkdir -p "$KEYS"
+          printf '%s' "$APPLE_NOTARY_API_KEY_P8_BASE64" | base64 -D > "$KEYS/AuthKey_${APPLE_NOTARY_KEY_ID}.p8"
+          chmod 600 "$KEYS/AuthKey_${APPLE_NOTARY_KEY_ID}.p8"
+          echo "NOTARY_KEY_PATH=$KEYS/AuthKey_${APPLE_NOTARY_KEY_ID}.p8" >> "$GITHUB_ENV"
+
+          CERTIFICATE="$RUNNER_TEMP/developer-id.p12"
+          KEYCHAIN="$RUNNER_TEMP/netsu-release.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+          printf '%s' "$APPLE_CERTIFICATE" | base64 -D > "$CERTIFICATE"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$CERTIFICATE" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -k "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
+          security list-keychains -d user -s "$KEYCHAIN"
+          rm -f "$CERTIFICATE"
+          security find-identity -v -p codesigning "$KEYCHAIN" \
+            | grep -F "$APPLE_SIGNING_IDENTITY" \
+            || { echo "::error::the imported certificate does not contain $APPLE_SIGNING_IDENTITY"; exit 1; }
+
+      - name: Build and sign the app bundle
+        working-directory: apps/desktop-gpui
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: ./scripts/bundle-macos.sh
+
+      - name: Notarize and staple
+        env:
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        working-directory: apps/desktop-gpui
+        run: |
+          set -euo pipefail
+          SUBMIT="$RUNNER_TEMP/netsu-notarize.zip"
+          ditto -c -k --keepParent target/release/netsu.app "$SUBMIT"
+          xcrun notarytool submit "$SUBMIT" \
+            --key "$NOTARY_KEY_PATH" \
+            --key-id "$APPLE_NOTARY_KEY_ID" \
+            --issuer "$APPLE_NOTARY_ISSUER_ID" \
+            --wait
+          xcrun stapler staple target/release/netsu.app
+
+      - name: Verify the signed and notarized bundle
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        working-directory: apps/desktop-gpui
+        run: |
+          set -euo pipefail
+          APP=target/release/netsu.app
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          DETAILS="$(codesign -dv --verbose=4 "$APP" 2>&1)"
+          printf '%s\n' "$DETAILS" | grep -Fqx "TeamIdentifier=$APPLE_TEAM_ID" \
+            || { echo "::error::unexpected Team ID (expected $APPLE_TEAM_ID)"; printf '%s\n' "$DETAILS"; exit 1; }
+          printf '%s\n' "$DETAILS" | grep -F "Authority=Developer ID Application" >/dev/null \
+            || { echo "::error::not signed with a Developer ID Application certificate"; printf '%s\n' "$DETAILS"; exit 1; }
+          printf '%s\n' "$DETAILS" | grep -F "Runtime Version=" >/dev/null \
+            || { echo "::error::the hardened runtime is not enabled"; printf '%s\n' "$DETAILS"; exit 1; }
+          spctl --assess --type execute --verbose=4 "$APP"
+          xcrun stapler validate "$APP"
+
+      - name: Package the verified app
+        working-directory: apps/desktop-gpui
+        run: |
+          set -euo pipefail
+          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' ../../netsu-rs/Cargo.toml | head -1)"
+          ZIP="netsu-desktop-${VERSION}-aarch64-apple-darwin.zip"
+          ditto -c -k --keepParent target/release/netsu.app "$ZIP"
+          shasum -a 256 "$ZIP" > "${ZIP%.zip}.sha256"
+          rm -rf "$RUNNER_TEMP/unpacked" && mkdir -p "$RUNNER_TEMP/unpacked"
+          ditto -x -k "$ZIP" "$RUNNER_TEMP/unpacked"
+          codesign --verify --deep --strict --verbose=2 "$RUNNER_TEMP/unpacked/netsu.app"
+          echo "ZIP_PATH=apps/desktop-gpui/$ZIP" >> "$GITHUB_ENV"
+          echo "SHA_PATH=apps/desktop-gpui/${ZIP%.zip}.sha256" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: netsu-desktop-macos
+          path: |
+            ${{ env.ZIP_PATH }}
+            ${{ env.SHA_PATH }}
+          if-no-files-found: error
+
+      - name: Attach to the release
+        if: ${{ inputs.publish }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: gh release upload "$TAG" "$ZIP_PATH" "$SHA_PATH" --clobber --repo "$GITHUB_REPOSITORY"

@@ -42,6 +42,19 @@ build locally instead. See the
 On Debian/Ubuntu, default-feature source builds also need a C toolchain and
 `libx11-dev` and `libxtst-dev`.
 
+## Platforms
+
+| | macOS | GNU/Linux | Windows |
+|---|---|---|---|
+| CLI `netsu` (release binary) | arm64 and x86_64 | arm64 and x86_64 | x86_64 (`cargo binstall`, zip) |
+| CLI `--interface` pinning | verified | compiled, not yet verified at runtime | not supported (returns an error) |
+| Desktop app | arm64, signed and notarized from the release workflow | source build only | source build only |
+
+The CLI was tested over TCP between a Linux host and a Windows 11 host, in both
+directions. The desktop app was run from source on Linux and Windows. Other
+entries are build or source-level claims, not runtime tests. The desktop app
+ships for macOS only; its Linux and Windows builds are not released.
+
 ## Web UI
 
 `netsu web` turns the Rust CLI into a remote control: it serves a token-protected

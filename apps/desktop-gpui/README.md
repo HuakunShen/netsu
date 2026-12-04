@@ -16,8 +16,10 @@ cd apps/desktop-gpui
 cargo run --release
 ```
 
-macOS is the supported platform for this version. Windows and Linux builds, and a
-signed `.app` bundle, are not part of it.
+macOS is the only platform the desktop app ships for. Windows and Linux builds are
+not released. The `desktop-release` workflow signs and notarizes the macOS app with a
+Developer ID certificate; a local `./scripts/bundle-macos.sh` run without
+`APPLE_SIGNING_IDENTITY` produces an ad-hoc signed bundle for your own machine only.
 
 ## Layout
 

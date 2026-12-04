@@ -32,7 +32,13 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Ad-hoc signature so macOS accepts the bundle locally. Developer ID signing and
-# notarisation belong to the release workflow.
-codesign --force --deep --sign - "$app"
+# Local builds get an ad-hoc signature. The release workflow sets APPLE_SIGNING_IDENTITY
+# to a Developer ID Application identity; that build needs the hardened runtime and a
+# secure timestamp for notarization. Notarization itself runs in the workflow.
+identity="${APPLE_SIGNING_IDENTITY:--}"
+if [ "$identity" = "-" ]; then
+  codesign --force --deep --sign - "$app"
+else
+  codesign --force --deep --options runtime --timestamp --sign "$identity" "$app"
+fi
 echo "built $app ($version)"
